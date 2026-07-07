@@ -1,0 +1,58 @@
+from pydantic import BaseModel, EmailStr, field_validator, Field
+from datetime import datetime
+from typing import Optional
+
+from app.models.user import UserRole, AccountStatus
+
+# 创建用户数据模型
+class UserCreate(BaseModel):
+    user_name: str = Field(..., min_length=3, max_length=20)
+    email: EmailStr = Field(..., max_length=200)
+    password: str = Field(..., min_length=6)
+    mobile_number: Optional[str] = Field(None, max_length=20)
+
+    @field_validator('email')
+    @classmethod
+    def lower_email(cls, v:str) -> str:
+        return v.lower()
+    
+# 创建成功返回前端数据模型
+class CreateResponse(BaseModel):
+    id: int
+    user_name: str
+    email: EmailStr
+    mobile_number: Optional[str]
+    created_at: datetime
+
+    # 允许从 ORM 对象转换
+    class Config:
+        from_attributes = True
+
+# 登录数据模型
+class UserLogin(BaseModel):
+    identifier: str = Field(..., max_length=200, description="邮箱或用户名")
+    password: str = Field(..., min_length=6)
+
+# 登录成功返回前端数据模型
+class LoginResponse(BaseModel):
+    access_token: str
+    token_type: str
+
+# 用户数据模型
+class UserInfo(BaseModel):
+    id: int
+    user_name: str
+    email: EmailStr
+    mobile_number: Optional[str]
+    role: UserRole
+    status: AccountStatus
+    followings_count: int
+    followers_count: int
+    posts_count: int
+    bookmarks_count: int
+    created_at: datetime
+
+    # 允许从 ORM 模型转换
+    class Config:
+        from_attributes = True
+    

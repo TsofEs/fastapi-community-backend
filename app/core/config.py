@@ -1,6 +1,6 @@
-from pydantic_settings import BaseSettings
+from pydantic_settings import BaseSettings, SettingsConfigDict
 from pydantic import Field
-from pydantic.config import SettingsConfigDict
+
 
 class Settings(BaseSettings):
     # 应用配置
@@ -22,6 +22,14 @@ class Settings(BaseSettings):
     access_token_expire_minutes: int = Field(15, env="ACCESS_TOKEN_EXPIRE_MINUTES")
     refresh_token_expire_days: int = Field(7, env="REFRESH_TOKEN_EXPIRE_DAYS")
 
+    # 数据库配置
+    db_pool_size: int = 5
+    db_max_overflow: int = 10
+    db_pool_pre_ping: bool = True
+    db_echo: bool = True
+    redis_max_connections: int = 10
+    """
+
     @property
     def is_production(self) -> bool:
         return self.app_env == "production"
@@ -29,9 +37,11 @@ class Settings(BaseSettings):
     @property
     def is_development(self) -> bool:
         return self.app_env in ["local", "development"]
-    
+    """
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",
         case_sensitive=False
     )
+
+settings = Settings()
