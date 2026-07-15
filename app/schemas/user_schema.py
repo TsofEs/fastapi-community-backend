@@ -36,7 +36,9 @@ class UserLogin(BaseModel):
 # 登录成功返回前端数据模型
 class LoginResponse(BaseModel):
     access_token: str
+    refresh_token: str
     token_type: str
+
 
 # 用户数据模型
 class UserInfo(BaseModel):
@@ -56,3 +58,12 @@ class UserInfo(BaseModel):
     class Config:
         from_attributes = True
     
+
+# 刷新令牌请求数据模型
+class RefreshRequest(BaseModel):
+    refresh_token: str
+
+# 退出登录请求数据模型
+class LogoutRequest(BaseModel):
+    access_token: Optional[str] = None
+    refresh_token: Optional[str] = None

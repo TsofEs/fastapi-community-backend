@@ -1,8 +1,14 @@
-from sqlalchemy import select
+from sqlalchemy import select, update
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
+from datetime import datetime, timedelta, timezone
 
-from app.models.user import User
+from app.models.user import User, AccountStatus
+from app.models.refresh_token import RefreshToken
+from app.core import security, config
+from app.core.redis_client import redis_client
+
+BLACKLIST_KEY_PREFIX = "blacklist"
 
 # 重复注册检查:用户名、邮箱、手机号
 async def is_registered(db: AsyncSession, user_name: Optional[str] = None, email: Optional[str] = None, mobile_number: Optional[str] = None) -> bool:
@@ -25,6 +31,7 @@ async def create_user(db: AsyncSession, user_name: str, email: str, hashed_passw
 # ====获取用户====
 # 通过id获取用户
 async def get_user_by_id(db: AsyncSession, user_id: int) -> Optional[User]:
+
     return await db.get(User, user_id)
 
 # 通过邮箱获取用户
@@ -36,3 +43,63 @@ async def get_user_by_email(db: AsyncSession, email: str) -> Optional[User]:
 async def get_user_by_user_name(db: AsyncSession, user_name: str) -> Optional[User]:
     result = await db.execute(select(User).where(User.user_name == user_name))
     return result.scalar_one_or_none()
+
+# 创建 refresh_token
+async def save_refresh_token(db: AsyncSession, user_id: int, token_hash: str, expires_delta: timedelta | None = None) -> RefreshToken:
+    refresh_token = RefreshToken(
+        user_id=user_id,
+        token_hash=token_hash,
+        expired_at=datetime.now(timezone.utc) + (expires_delta or timedelta(days=config.settings.refresh_token_expire_days))
+    )
+    db.add(refresh_token)
+    await db.flush()
+    await db.refresh(refresh_token)
+    return refresh_token
+
+# 查询 refresh_token
+async def get_refresh_token(db: AsyncSession, token_hash: str) -> RefreshToken | None:
+    result = await db.execute(select(RefreshToken).where(RefreshToken.token_hash == token_hash))
+    return result.scalar_one_or_none()
+
+# 对 refresh_token 执行revoke
+async def revoke_refresh_token(db: AsyncSession, refresh_token: RefreshToken) -> None:
+    refresh_token.is_revoked = True
+    await db.flush()
+# 吊销用户所有 refresh_token
+async def revoke_all_refresh_tokens(db: AsyncSession, user_id: int) -> None:
+    await db.execute(
+        update(RefreshToken)
+        .where(RefreshToken.user_id == user_id)
+        .values(is_revoked=True)
+    )
+    
+    await db.flush()
+
+# 更新 token_version
+async def increment_token_version(db: AsyncSession, user_id: int) -> None:
+    await db.execute(
+        update(User)
+        .where(User.id == user_id)
+        .values(token_version=User.token_version + 1)
+    )
+    await db.flush()
+
+# 检查 token 黑名单
+async def is_blacklisted(token_jti: str) -> bool:
+    
+  
+    result = await redis_client.get(f"blacklist: {token_jti}") 
+    return result is not None
+
+# 检查 token 版本
+async def check_token_version(db: AsyncSession, user_id: int, token_version: int) -> bool:
+    result = await db.execute(
+        select(User.token_version)
+        .where(User.id == user_id)
+    )
+    return result.scalar_one_or_none() == token_version
+
+# 加入 token 黑名单
+async def blacklist_token(token_jti: str, ttl: int) -> None:
+    blacklist_key = f"{BLACKLIST_KEY_PREFIX}: {token_jti}"
+    await redis_client.setex(blacklist_key, ttl, "1")

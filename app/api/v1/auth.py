@@ -1,5 +1,6 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, status
+from fastapi.security import OAuth2PasswordRequestForm
 
 from app.models.user import User
 from app.schemas import user_schema
@@ -18,14 +19,33 @@ async def register(user_in: user_schema.UserCreate, db: AsyncSession = Depends(d
         raise HTTPException(status_code=400, detail=str(e))
     
 @router.post("/login", response_model=user_schema.LoginResponse)
-async def login(user_in: user_schema.UserLogin, db: AsyncSession = Depends(database.get_db)):
+async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(database.get_db)):
+    user_in = user_schema.UserLogin(identifier=form_data.username, password=form_data.password)
     try:
         user = await user_service.authenticate_user(db, user_in)
     except ValueError as e:
-        raise HTTPException(status_code=401, detail=str(e))
-    access_token = security.create_access_token(data={"sub": str(user.id)})
-    return {"access_token": access_token, "token_type": "bearer"}
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    access_token, refresh_token = await user_service.create_user_session(db, user)
+    return {"access_token": access_token, "refresh_token": refresh_token, "token_type": "bearer"}
 
-@router.get("/me", response_model=user_schema.UserInfo)
-async def get_current_user_info(current_user: User = Depends(dependencies.get_current_user)):
-    return current_user
+@router.get("/me")
+async def get_current_user_info(current_user: User = Depends(dependencies.get_current_user), token: str = Depends(dependencies.oauth2scheme)):
+    return current_user, token
+
+# refresh令牌轮换
+@router.post("/refresh", response_model=user_schema.LoginResponse)
+async def refresh(request: user_schema.RefreshRequest, db: AsyncSession = Depends(database.get_db)):
+    try:
+        new_access_token, new_refresh_token = await user_service.renew_refresh_token(db, request.refresh_token)
+    except ValueError as e:
+        raise HTTPException(status_code=status.HTTP_401_UNAUTHORIZED, detail=str(e))
+    return {"access_token": new_access_token, "refresh_token": new_refresh_token, "token_type": "bearer"}
+
+# 用户退出登录
+@router.post("/logout")
+async def logout(request: user_schema.LogoutRequest, db: AsyncSession = Depends(database.get_db)):
+    if request.access_token or request.refresh_token:
+        await user_service.logout(db, request.access_token, request.refresh_token)
+
+    return {"message": "Logged out successfully"}
+    

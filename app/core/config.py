@@ -28,7 +28,7 @@ class Settings(BaseSettings):
     db_pool_pre_ping: bool = True
     db_echo: bool = True
     redis_max_connections: int = 10
-    """
+    
 
     @property
     def is_production(self) -> bool:
@@ -37,7 +37,7 @@ class Settings(BaseSettings):
     @property
     def is_development(self) -> bool:
         return self.app_env in ["local", "development"]
-    """
+    
     model_config = SettingsConfigDict(
         env_file=".env",
         env_file_encoding="utf-8",

@@ -1,4 +1,4 @@
-from redis.asyncio import redis
+import redis.asyncio as redis
 from app.core import config
 
 # 创建 Redis 连接池

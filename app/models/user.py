@@ -31,6 +31,7 @@ class User(Base):
     user_name: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
     mobile_number: Mapped[Optional[str]] = mapped_column(String(20), unique=True, nullable=True)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
+    token_version: Mapped[int] = mapped_column(Integer, server_default="0")
     followings_count: Mapped[int] = mapped_column(Integer, server_default="0")
     followers_count: Mapped[int] = mapped_column(Integer, server_default="0")
     posts_count: Mapped[int] = mapped_column(Integer, server_default="0")
