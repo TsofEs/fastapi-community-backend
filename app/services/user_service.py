@@ -4,17 +4,21 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
 from typing_extensions import Literal
 from datetime import datetime, timezone
+from pydantic import EmailStr
 
 from app.repositories import user_repo
 from app.models.user import User, AccountStatus
 from app.schemas import user_schema
 from app.core import security
 
+
+
 async def create_user(db: AsyncSession, user_in: user_schema.UserCreate) -> User:
     # 重复注册检查，抛出 ValueError
     is_registered = await user_repo.is_registered(db, user_in.user_name, user_in.email, user_in.mobile_number)
     if is_registered:
         raise ValueError("用户名/邮箱/手机号已存在")
+    
     
     # 创建新用户
     hashed_pw = security.hash_password(user_in.password)
@@ -68,9 +72,10 @@ async def get_user_by_user_name(db: AsyncSession, user_name: str) -> Optional[Us
 # 用户登录验证
 async def authenticate_user(db: AsyncSession, user_in: user_schema.UserLogin) -> User | None:
     # 依次选择数据层调用方法尝试获取用户
-    user = await get_user(db, user_in.identifier, by="email")
+    user = await get_user(db, user_in.identifier, by="user_name")
     if user is None:
-        user = await get_user(db, user_in.identifier, by="user_name")
+        email = user_in.identifier.lower()
+        user = await get_user(db, email, by="email")
     # 用户不存在，抛出 ValueError
     if user is None:
         raise ValueError("用户/邮箱/密码错误")
@@ -171,3 +176,27 @@ async def logout(db: AsyncSession, access_token: Optional[str] = None, refresh_t
         record = await user_repo.get_refresh_token(db, token_hash)
         await user_repo.revoke_refresh_token(db, record)
         await db.commit()
+
+# 修改用户信息
+async def update_user_info(db: AsyncSession, user: User, user_in: user_schema.UpdateUser):
+
+
+    # 1. 判断请求的内容是否已占用
+    
+    is_occupied = await user_repo.is_occupied(db, user.id, user_in.user_name, user_in.email, user_in.mobile_number)
+    if is_occupied:
+        raise ValueError("该用户名/邮箱/手机号已存在")
+    # 2. 判断是否修改 email 字段
+    if user_in.email:
+        user.email = user_in.email
+    # 3. 判断是否修改 user_name 字段
+    if user_in.user_name:
+        user.user_name = user_in.user_name
+    # 4. 判断是否修改 mobile_number 字段: 字段存在
+    if "mobile_number" in user_in.model_fields_set and user_in.mobile_number != "":
+        user.mobile_number = user_in.mobile_number
+    # 5. 更新数据库
+    update_user = await user_repo.update_user_info(db, user.id, user.user_name, user.email, user.mobile_number)
+    await db.commit()
+
+    return update_user

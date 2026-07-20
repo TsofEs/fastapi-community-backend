@@ -1,7 +1,8 @@
-from sqlalchemy import select, update
+from sqlalchemy import select, update, or_
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
 from datetime import datetime, timedelta, timezone
+
 
 from app.models.user import User, AccountStatus
 from app.models.refresh_token import RefreshToken
@@ -12,7 +13,34 @@ BLACKLIST_KEY_PREFIX = "blacklist"
 
 # 重复注册检查:用户名、邮箱、手机号
 async def is_registered(db: AsyncSession, user_name: Optional[str] = None, email: Optional[str] = None, mobile_number: Optional[str] = None) -> bool:
-    existing = await db.execute( select(User).where((User.user_name == user_name) | (User.email == email) | (User.mobile_number == mobile_number)))
+    # 只检查非空字段，判断各字段非空时分别添加条件
+    conditions = []
+    if user_name is not None:
+        conditions.append(User.user_name == user_name)
+    if email is not None:
+        conditions.append(User.email == email)
+    if mobile_number is not None and mobile_number != "":
+        conditions.append(User.mobile_number == mobile_number)
+    if not conditions:
+        return False
+    # 执行查询
+    existing = await db.execute(select(User).where(or_(*conditions)))
+    return existing.scalar_one_or_none() is not None
+
+# 更改信息重复性检查：用户名、邮箱、手机号
+async def is_occupied(db: AsyncSession, user_id: int, user_name: Optional[str] | None = None, email: Optional[str] | None = None, mobile_number: Optional[str] | None = None) -> bool:
+    # 检查非空字段，判断各字段非空时分别添加条件
+    conditions = []
+    if user_name is not None:
+        conditions.append(User.user_name == user_name)
+    if email is not None:
+        conditions.append(User.email == email)
+    if mobile_number is not None and mobile_number != "":
+        conditions.append(User.mobile_number == mobile_number)
+    if not conditions:
+        return False
+    # 执行查询, 不包含该用户信息
+    existing = await db.execute(select(User).where(or_(*conditions), User.id != user_id))
     return existing.scalar_one_or_none() is not None
 
 # 创建新用户
@@ -103,3 +131,21 @@ async def check_token_version(db: AsyncSession, user_id: int, token_version: int
 async def blacklist_token(token_jti: str, ttl: int) -> None:
     blacklist_key = f"{BLACKLIST_KEY_PREFIX}: {token_jti}"
     await redis_client.setex(blacklist_key, ttl, "1")
+
+# 更新用户信息
+async def update_user_info(db: AsyncSession, user_id: int, user_name: str, email: str, mobile_number: str) -> User:
+    result = await db.execute(select(User).where(User.id == user_id))
+    user = result.scalar_one_or_none()
+    user.user_name = user_name
+    user.email = email
+    user.mobile_number = mobile_number
+    user.updated_at = datetime.now(timezone.utc)
+
+    await db.flush()
+    await db.refresh(user)
+    return user
+
+# 发帖时增加用户发帖数量
+async def increase_posts_count(db: AsyncSession, user_id: int) -> None:
+    await db.execute(update(User).where(User.id == user_id).values(posts_count = User.posts_count + 1))
+    await db.flush()

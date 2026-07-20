@@ -21,6 +21,18 @@ class PostLevel(str, Enum):
     PINNED = "pinned"
     HOT = "hot"
 
+# 帖子版块枚举
+class PostSection(str, Enum):
+    GENERAL = "general"
+    TECHNOLOGY = "technology"
+    ENTERTAINMENT = "entertainment"
+    SPORTS = "sports"
+    JOB = "job"
+    EDUCATION = "education"
+    OTHER = "other"
+
+
+
 class Post(Base):
     # 表名
     __tablename__ = "posts"
@@ -32,6 +44,9 @@ class Post(Base):
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     post_status: Mapped[PostStatus] = mapped_column(SAEnum(PostStatus), server_default=PostStatus.DRAFT.name)
     post_level: Mapped[PostLevel] = mapped_column(SAEnum(PostLevel), server_default=PostLevel.NORMAL.name)
+    post_section: Mapped[PostSection] = mapped_column(SAEnum(PostSection), server_default=PostSection.GENERAL.name)
+    likes_count: Mapped[int] = mapped_column(Integer, server_default="0")
+    comments_count: Mapped[int] = mapped_column(Integer, server_default="0")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)

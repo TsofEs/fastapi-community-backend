@@ -23,7 +23,7 @@ async def get_current_user(token: str = Depends(oauth2scheme), db: AsyncSession 
     token_jti = payload.get("jti")
     token_version = payload.get("token_version")
     # 检查解码后信息是否正常
-    if user_id_str is None or token_jti is None or token_version is None:
+    if not user_id_str or not token_jti or token_version is None:
         raise HTTPException(status_code=401, detail={"message": "Authentication failed", "code": "Token_Invalid"})
     user_id = int(user_id_str)
     

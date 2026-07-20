@@ -9,12 +9,12 @@ class UserCreate(BaseModel):
     user_name: str = Field(..., min_length=3, max_length=20)
     email: EmailStr = Field(..., max_length=200)
     password: str = Field(..., min_length=6)
-    mobile_number: Optional[str] = Field(None, max_length=20)
+    mobile_number: Optional[str] = Field(None, min_length=1, max_length=20)
 
     @field_validator('email')
     @classmethod
     def lower_email(cls, v:str) -> str:
-        return v.lower()
+        return v.lower().strip()
     
 # 创建成功返回前端数据模型
 class CreateResponse(BaseModel):
@@ -67,3 +67,17 @@ class RefreshRequest(BaseModel):
 class LogoutRequest(BaseModel):
     access_token: Optional[str] = None
     refresh_token: Optional[str] = None
+
+# 请求修改用户信息数据模型
+class UpdateUser(BaseModel):
+    user_name: Optional[str] = Field(None, max_length=20)
+    email: Optional[str] = Field(None, max_length=200)
+    mobile_number: Optional[str] = Field(None, max_length=20)
+
+    # 邮箱字段转换成小写
+    @field_validator('email')
+    @classmethod
+    def lower_email(cls, v:str) -> str:
+        if v:
+            return v.lower().strip()
+
