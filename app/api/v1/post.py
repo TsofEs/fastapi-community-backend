@@ -22,7 +22,7 @@ async def create_post(post_in: post_schema.PostCreate, current_user: User = Depe
         post = await post_service.create_post(db, current_user, post_in)
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
-    return post_schema.PostCreateResponse.model_validate(post)
+    return post
 
 # 获取文章列表
 @router.get("/")#, response_model=list[post_schema.PostResponse])

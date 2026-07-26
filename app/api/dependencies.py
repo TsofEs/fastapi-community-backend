@@ -35,7 +35,7 @@ async def get_current_user(token: str = Depends(oauth2scheme), db: AsyncSession 
     if await user_service.is_blacklisted(token_jti):
         raise HTTPException(status_code=401, detail={"message": "Authentication failed", "code": "Token_Revoked"})
     # 检查 token 版本
-    if not await user_service.check_token_version(db, user_id, token_version):
+    if user.token_version != int(token_version):#not await user_service.check_token_version(db, user_id, token_version):
         raise HTTPException(status_code=401, detail={"message": "Authentication failed", "code": "Token_Revoked"})
     # 检查账户状态
     if user.status != AccountStatus.ACTIVE:

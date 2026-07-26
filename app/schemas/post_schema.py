@@ -1,5 +1,5 @@
-from pydantic import BaseModel, Field
-from typing import Optional, List
+from pydantic import BaseModel, Field, field_validator
+from typing import Optional, List, Any
 from datetime import datetime
 
 from app.models.post import PostStatus, PostSection, PostLevel
@@ -11,7 +11,7 @@ class PostCreate(BaseModel):
     content: str = Field(..., max_length=50000, description="文章内容")
     post_status: Optional[PostStatus] = Field(None, description="发布状态")
     post_section: Optional[PostSection] = Field(None, description="文章分类")
-    tags: Optional[List[str]] = Field(None, description="标签名列表")
+    tag_names: Optional[List[str]] = Field(None, description="标签名列表")
 
 
 # 文章响应数据模型
@@ -19,12 +19,23 @@ class PostResponse(BaseModel):
     id: int = Field(..., description="文章ID")
     title: str = Field(..., max_length=255, description="文章标题")
     content: str = Field(..., max_length=50000, description="文章内容")
-    user_id: int = Field(..., description="用户ID")
+    author_id: int = Field(..., description="作者ID")
     post_status: PostStatus = Field(..., description="发布状态")
     post_section: PostSection = Field(..., description="文章分类")
-    tags: Optional[List[str]] = Field(None, description="文章标签")
+    tags: List[str] = Field(None, description="文章标签")
+    likes_count: int = Field(..., description="点赞数")
+    comments_count: int = Field(..., description="评论数")
+    bookmarked_count: int = Field(..., description="收藏数")
     created_at: datetime = Field(..., description="创建时间")
     updated_at: datetime = Field(..., description="更新时间")
+
+    # tags 对象转换为标签名称列表
+    @field_validator("tags", mode="before")
+    @classmethod
+    def extract_tag_names(cls, v):
+        if v and hasattr(v[0], "name"):
+            return [tag.name for tag in v]
+        return v
 
     class Config:
         from_attributes = True
@@ -37,6 +48,24 @@ class PostSummary(BaseModel):
     post_status: PostStatus = Field(..., description="发布状态")
     post_section: PostSection = Field(..., description="文章分类")
     tags: Optional[List[str]] = Field(None, description="文章标签")
+    likes_count: int = Field(..., description="点赞数")
+    comments_count: int = Field(..., description="评论数")
     created_at: datetime = Field(..., description="创建时间")
     updated_at: datetime = Field(..., description="更新时间")
-    last_comment_time: datetime = Field(..., description="最后评论时间")
+    last_comment_time: Optional[datetime] = Field(None, description="最后评论时间")
+
+    # tags 对象转换为标签名称列表
+    @field_validator("tags", mode="before")
+    @classmethod
+    def extract_tag_names(cls, v):
+        if v and hasattr(v[0], "name"):
+            return [tag.name for tag in v]
+        return v
+
+# 文章列表数据模型
+class PostList(BaseModel):
+    total: int = Field(..., description="总记录数")
+    posts: List[PostSummary] = Field(..., description="文章列表")
+    page: int = Field(..., description="当前页码")
+    size: int = Field(..., description="每页记录数")
+

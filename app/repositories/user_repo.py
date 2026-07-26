@@ -1,4 +1,4 @@
-from sqlalchemy import select, update, or_
+from sqlalchemy import select, update, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
 from datetime import datetime, timedelta, timezone
@@ -6,6 +6,7 @@ from datetime import datetime, timedelta, timezone
 
 from app.models.user import User, AccountStatus
 from app.models.refresh_token import RefreshToken
+from app.models.post import Post, PostStatus
 from app.core import security, config
 from app.core.redis_client import redis_client
 
@@ -149,3 +150,50 @@ async def update_user_info(db: AsyncSession, user_id: int, user_name: str, email
 async def increase_posts_count(db: AsyncSession, user_id: int) -> None:
     await db.execute(update(User).where(User.id == user_id).values(posts_count = User.posts_count + 1))
     await db.flush()
+
+
+# 实时查询用户发帖数
+async def count_user_posts(db: AsyncSession, user_id: int) -> int:
+    result = await db.execute(select(func.count()).where(Post.author_id == user_id, Post.post_status.in_([PostStatus.PUBLISHED, PostStatus.LOCKED])))
+    return result.scalar_one_or_none()
+
+# 实时查询用户粉丝数
+async def count_user_followers(db: AsyncSession, user_id: int) -> int:
+    pass
+
+# 实时查询用户关注数
+async def count_user_followings(db: AsyncSession, user_id: int) -> int:
+    pass
+
+# 实时查询用户收藏数
+async def count_user_bookmarks(db: AsyncSession, user_id: int) -> int:
+    pass
+
+# 更新用户统计信息
+async def refresh_user_stats(
+        db: AsyncSession, 
+        user_id: int, 
+        posts_count: Optional[int] = None, 
+        bookmarks_count: Optional[int] = None,
+        followers_count: Optional[int] = None,
+        followings_count: Optional[int] = None
+ ) -> User | None:
+    fields = {
+        "posts_count": posts_count,
+        "bookmarks_count": bookmarks_count,
+        "followers_count": followers_count,
+        "followings_count": followings_count
+    }
+    refresh_data = { k: v for k, v in fields.items() if v is not None }
+
+    result = await db.execute(
+        update(User)
+        .where(User.id == user_id)
+        .values(refresh_data)
+        .returning(User)
+    )
+
+    user = result.scalar_one_or_none()
+    await db.flush()
+    return user
+

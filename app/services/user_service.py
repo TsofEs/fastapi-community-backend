@@ -200,3 +200,16 @@ async def update_user_info(db: AsyncSession, user: User, user_in: user_schema.Up
     await db.commit()
 
     return update_user
+
+
+# 更新用户统计数据
+async def refresh_user_stats(db, user_id: int) -> User | None:
+    # 统计并更新 User 表中发帖数，收藏数，粉丝数，关注数字段
+    posts_count = await user_repo.count_user_posts(db, user_id)
+    print("posts_count", posts_count)
+    bookmarks_count = await user_repo.count_user_bookmarks(db, user_id)
+    followers_count = await user_repo.count_user_followers(db, user_id)
+    followings_count = await user_repo.count_user_followings(db, user_id)
+    user = await user_repo.refresh_user_stats(db, user_id, posts_count, bookmarks_count, followers_count, followings_count)
+    await db.commit()
+    return user
