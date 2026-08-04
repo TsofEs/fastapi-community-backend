@@ -45,14 +45,14 @@ async def update_current_user_info(user_in: UpdateUser, current_user: User = Dep
 async def get_current_user_posts(
     current_user: User = Depends(get_current_user),
     db: AsyncSession = Depends(get_db),
-    skip: int = Query(0, ge=0, description="跳过的记录数"),
+    page: int = Query(1, ge=1, description="当前页码"),
     limit: int = Query(20, ge=1, le=100, description="每页记录数"),    
     sorted_by: Literal["created_at", "last_comment_time"] = "created_at",
     sort_order: Literal["asc", "desc"] = "desc"
 ) -> PostList | None:
-    
-    try:
-        postlist = await post_service.get_posts_by_author(db, current_user.id, skip, limit, sorted_by, sort_order)
+    skip = (page - 1) * limit
+    try:        
+        postlist = await post_service.get_posts(db, None,current_user.id, None, None, skip, limit, sorted_by, sort_order)
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     return PostList.model_validate(postlist)

@@ -6,6 +6,7 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from app.core.database import Base
+from app.models.user import UserRole
 
 # 帖子状态枚举
 class PostStatus(str, Enum):
@@ -48,12 +49,17 @@ class Post(Base):
     likes_count: Mapped[int] = mapped_column(Integer, server_default="0")
     comments_count: Mapped[int] = mapped_column(Integer, server_default="0")
     bookmarked_count: Mapped[int] = mapped_column(Integer, server_default="0")
-    last_comment_time: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    last_comment_time: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
+    max_floor: Mapped[int] = mapped_column(Integer, server_default="1")
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
     updated_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc), onupdate=lambda: datetime.now(timezone.utc))
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
+    deleted_by_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id"), nullable=True)
 
     # 关系
+    author = relationship("User", foreign_keys=[author_id])
+    comments = relationship("Comment")
+    deleted_by = relationship("User", foreign_keys=[deleted_by_id])
     bookmarked_by = relationship("User", secondary="user_bookmark", back_populates="bookmarks")
     liked_by = relationship("User", secondary="post_like", back_populates="liked_posts")
     tags = relationship("Tag", secondary="post_tag", back_populates="posts")

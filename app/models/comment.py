@@ -22,6 +22,7 @@ class Comment(Base):
     comment_status: Mapped[CommentStatus] = mapped_column(SAEnum(CommentStatus), server_default=CommentStatus.PUBLISHED.name)
     user_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     post_id: Mapped[int] = mapped_column(Integer, ForeignKey("posts.id"), nullable=False, index=True)
+    floor_number: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     parent_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("comments.id"), nullable=True)
     content: Mapped[str] = mapped_column(Text, nullable=False)
     created_at: Mapped[datetime] = mapped_column(DateTime(timezone=True), default=lambda: datetime.now(timezone.utc))
@@ -29,4 +30,5 @@ class Comment(Base):
     deleted_at: Mapped[Optional[datetime]] = mapped_column(DateTime(timezone=True), nullable=True)
 
     # 关系
+    commentator = relationship("User", foreign_keys=[user_id])
     liked_by = relationship("User", secondary="comment_like", back_populates="liked_comments")

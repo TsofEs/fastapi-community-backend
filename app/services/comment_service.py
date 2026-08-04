@@ -1,0 +1,123 @@
+from sqlalchemy.ext.asyncio import AsyncSession
+from datetime import datetime, timezone
+
+from app.models.user import User, UserRole
+from app.models.comment import Comment, CommentStatus
+from app.models.post import Post, PostStatus
+from app.repositories.comment_repo import CommentRepository
+from app.schemas.comment_schema import CommentCreate, CommentResponse, CommentList, CommentUpdate
+
+class CommentService:
+    # 初始化
+    def __init__ (self, comment_repo: CommentRepository):
+        self.comment_repo = comment_repo
+
+    # 创建评论
+    async def create_comment(self, db: AsyncSession, user_id: int, comment_in: CommentCreate) -> Comment | None:
+        post = await self.comment_repo.get_post_by_id(db, comment_in.post_id)
+        if not post:
+            raise ValueError("文章不存在")
+        if post.post_status != PostStatus.PUBLISHED:
+            raise ValueError("文章无法评论")
+        comment_data = {**comment_in.model_dump(), "user_id": user_id}
+        if comment_in.parent_id:
+            parent_comment = await self.comment_repo.get_comment_by_id(db, comment_in.parent_id)
+            if not parent_comment or parent_comment.comment_status != CommentStatus.PUBLISHED:
+                raise ValueError("父级评论不存在")
+        else:
+            # 根评论楼层字段递增，并更新文章楼层数
+            comment_data["floor_number"] = await self.comment_repo.increase_post_floor(db, comment_in.post_id)
+        
+        comment = await self.comment_repo.create_comment(db, comment_data)
+        await self.comment_repo.refresh_post_comment_time(db, comment.post_id, comment.created_at)
+        await self.comment_repo.increase_post_comments_count(db, comment.post_id)
+        await db.commit()
+        comment = await self.comment_repo.get_comment_by_id(db, comment.id)
+        return comment
+
+    # 根评论列表
+    async def get_post_comments(self, db: AsyncSession, post_id: int, skip: int = 0, limit: int = 10) -> CommentList:
+        root_comments, total = await self.comment_repo.get_post_comments(db, post_id, skip, limit)
+        comment_tree = []
+        for root_comment in root_comments:
+            sub_comments = await self.comment_repo.get_sub_comments(db, root_comment.id)
+            sub_comments = [CommentResponse.model_validate(comment) for comment in sub_comments]
+            root_comment = CommentResponse.model_validate(root_comment)
+            comment_tree.append({"root_comment": root_comment, "replies":sub_comments})
+        
+        commentlist = CommentList(comment_tree=comment_tree, page=skip // limit + 1, size=limit, total=total)
+        
+
+        return commentlist
+
+    # 子评论列表
+    async def get_sub_comments(self, db: AsyncSession, parent_id: int, skip: int = 0, limit: int = 5) -> CommentList:
+        sub_comments = await self.comment_repo.get_sub_comments(db, parent_id, skip, limit)
+        sub_comments = [CommentResponse.model_validate(comment) for comment in sub_comments]
+        commentlist = CommentList(comment_tree=sub_comments, page=skip // limit + 1, size=limit, total=len(sub_comments))
+        return commentlist
+
+    # 修改评论
+    async def update_comment(self, db: AsyncSession, comment_id: int, user_id: int, comment_in: CommentUpdate) -> Comment | None:
+        comment = await self.comment_repo.get_comment_by_id(db, comment_id)
+        if not comment or comment.comment_status != CommentStatus.PUBLISHED:
+            raise ValueError("评论不存在")
+        if comment.user_id != user_id:
+            raise ValueError("无权修改该评论")
+        updated_at = datetime.now(timezone.utc)
+        update_data = {**comment_in.model_dump(), "updated_at": updated_at}
+        await self.comment_repo.update_comment(db, comment.id, update_data)        
+        await self.comment_repo.refresh_post_comment_time(db, comment.post_id, updated_at)
+        await db.commit()
+        updated_comment = await self.comment_repo.get_comment_by_id(db, comment.id)
+        return CommentResponse.model_validate(updated_comment)
+
+    # 删除评论
+    # 删除评论
+    async def delete_comment(self, db: AsyncSession, user_id: int, comment_id: int) -> None:
+        comment = await self.comment_repo.get_comment_by_id(db, comment_id)
+        if not comment or comment.comment_status != CommentStatus.PUBLISHED:
+            raise ValueError("评论不存在")
+        if comment.user_id != user_id:
+            raise ValueError("无权删除该评论")
+        await self.comment_repo.delete_comment(db, comment.id)
+        await self.comment_repo.decrease_post_comments_count(db, comment.post_id)
+        await db.commit()
+
+    # 管理员隐藏评论
+    async def hide_comment(self, db: AsyncSession, current_user: User, comment_id: int) -> None:
+        comment = await self.comment_repo.get_comment_by_id(db, comment_id)
+        if not comment or comment.comment_status != CommentStatus.PUBLISHED:
+            raise ValueError("评论不存在")
+        if current_user.role != UserRole.ADMIN:
+            raise ValueError("无权隐藏该评论")
+        if comment.commentator.role == UserRole.ADMIN:
+            raise ValueError("无法隐藏管理员的评论")
+        await self.comment_repo.hide_comment(db, comment.id)
+        await self.comment_repo.decrease_post_comments_count(db, comment.post_id)
+        await db.commit()
+
+    # 取消隐藏
+    async def cancel_hide_comment(self, db: AsyncSession, current_user: User, comment_id: int) -> None:
+        comment = await self.comment_repo.get_comment_by_id(db, comment_id)
+        if not comment or comment.comment_status != CommentStatus.HIDDEN:
+            raise ValueError("评论不存在")
+        if current_user.role != UserRole.ADMIN:
+            raise ValueError("无权取消隐藏该评论")
+        if comment.commentator.role == UserRole.ADMIN:
+            raise ValueError("无法取消隐藏管理员的评论")
+        await self.comment_repo.cancel_hide_comment(db, comment.id)
+        await self.comment_repo.increase_post_comments_count(db, comment.post_id)
+        await db.commit()
+
+    # 查询并更新文章评论数
+    async def refresh_post_comments_count(self, db: AsyncSession, post_id: int) -> int | None:
+        post = await self.comment_repo.get_post_by_id(db, post_id)
+        if not post:
+            raise ValueError("文章不存在")
+        count = await self.comment_repo.count_post_comments(db, post_id)
+        await db.commit()
+        return count
+
+
+

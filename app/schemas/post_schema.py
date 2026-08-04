@@ -13,6 +13,13 @@ class PostCreate(BaseModel):
     post_section: Optional[PostSection] = Field(None, description="文章分类")
     tag_names: Optional[List[str]] = Field(None, description="标签名列表")
 
+# 更新文章数据模型
+class PostUpdate(BaseModel):
+    title: str = Field(..., max_length=255, description="文章标题")
+    content: str = Field(..., max_length=50000, description="文章内容")
+    post_status: PostStatus = Field(..., description="发布状态")
+    post_section: PostSection = Field(..., description="文章分类")
+    tag_names: Optional[List[str]] = Field(None, description="标签名列表")
 
 # 文章响应数据模型
 class PostResponse(BaseModel):
@@ -52,7 +59,8 @@ class PostSummary(BaseModel):
     comments_count: int = Field(..., description="评论数")
     created_at: datetime = Field(..., description="创建时间")
     updated_at: datetime = Field(..., description="更新时间")
-    last_comment_time: Optional[datetime] = Field(None, description="最后评论时间")
+    last_comment_time: datetime = Field(..., description="最后评论时间")
+    rank: Optional[float] = Field(None, description="相似度")
 
     # tags 对象转换为标签名称列表
     @field_validator("tags", mode="before")

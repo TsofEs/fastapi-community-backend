@@ -1,10 +1,14 @@
 from sqlalchemy.ext.asyncio import AsyncSession
+from sqlalchemy import select, func
 from typing import Optional
 from typing import Literal
+from datetime import datetime, timezone
 
-from app.models.user import User
+from app.models.user import User, UserRole
 from app.models.post import Post, PostStatus, PostSection
-from app.schemas.post_schema import PostCreate, PostList, PostSummary
+from app.models.tag import Tag
+from app.models.association import post_tag
+from app.schemas.post_schema import PostCreate, PostList, PostSummary, PostUpdate
 from app.repositories.post_repo import PostRepository
 from app.repositories import user_repo
 
@@ -13,39 +17,36 @@ class PostService:
     # 初始化
     def __init__(self, post_repo: PostRepository):
         self.post_repo = post_repo
+
+    # 处理标签-工具函数
+    async def create_or_get_tags(self, db: AsyncSession, tag_names: list[str]) -> list[Tag]:
+        existing_tags = await self.post_repo.tags_exist(db, tag_names)
+        existing_tag_names = {tag.name for tag in existing_tags}
+        new_tag_names = set(tag_names) - existing_tag_names
+        if new_tag_names:
+            new_tags = await self.post_repo.create_tags(db, list(new_tag_names))
+        else:
+            new_tags = []
+        tags = existing_tags + new_tags
+        return tags
     # 创建文章
     async def create_post(self, db: AsyncSession, current_user: User, post_in: PostCreate) -> Post:
+        # 先提取标签并去重
         if post_in.tag_names:
             unique_tag_names = list(set(post_in.tag_names))
 
-        # 构造完整文章数据
+        # 其它数据构造文章数据
         post_data = {**post_in.model_dump(exclude={"tag_names"}), "author_id": current_user.id} # =post_in.model_dump() + {"author_id": current_user.id}
-        
 
         # 1. 创建文章
         post = await self.post_repo.create_post(db, post_data)
-        
 
         # 2. 处理标签: 去重、创建新标签、更新文章-标签关联
         if unique_tag_names:
-            
-            existing_tags = await self.post_repo.tags_exist(db, unique_tag_names)
-            existing_tag_names = {tag.name for tag in existing_tags}
-            
-            new_tag_names = set(unique_tag_names) - set(existing_tag_names)
-            
-            if new_tag_names:
-                new_tags = await self.post_repo.create_tags(db, list(new_tag_names))
-            else:
-                new_tags = []
-            
-            tags = existing_tags + new_tags
+            tags = await self.create_or_get_tags(db, unique_tag_names)
             tag_ids = [tag.id for tag in tags]
             
-            
-            
             await self.post_repo.update_post_tags(db, post.id, tag_ids)
-            
 
         # 3. 更新用户信息/发帖数量
         if post_in.post_status == PostStatus.PUBLISHED:
@@ -53,66 +54,97 @@ class PostService:
 
         await db.commit()
         post = await self.get_post(db, post.id)
-        
 
         return post
         
     # 获取文章列表
-    # 获取用户文章列表
-    async def get_posts_by_author(
-            self, 
-            db: AsyncSession, 
-            author_id: int,
-            skip: int, #= Query(0, ge=0, description="跳过的记录数"),
-            limit: int, #= Query(20, ge=1, le=100, description="每页记录数"),
-            sorted_by: Literal["created_at", "last_comment_time"] = "created_at",
-            sort_order: Literal["asc", "desc"] = "desc"
-        ) -> PostList | None:
-
-        # 处理排序字段
-        sort_field_map = {
-            "created_at": Post.created_at,
-            "last_comment_time": Post.last_comment_time
-        }
-        sorted_field = sort_field_map.get(sorted_by)
-        
-        # 查询作者文章列表及数量
-        summary_list, total = await self.post_repo.get_posts_by_author(db, author_id, skip, limit, sorted_field, sort_order)
-            
-        posts = [PostSummary.model_validate(post._mapping) for post in summary_list]
-
-        result = PostList(
-            total=total,
-            posts=posts,
-            page=skip/limit + 1,
-            size=limit
-        )
-        
-        return result
-
     # 获取/搜索文章列表
     async def get_posts(
             self, 
             db: AsyncSession, 
-            skip: int, #= Query(0, ge=0, description="跳过的记录数"),
-            limit: int, #= Query(20, ge=1, le=100, description="每页记录数"),            
-            by: Literal["general", "author", "title", "content"] = "general",
             section: Optional[PostSection] = None, #= Query(None, description="文章分类"),
-            keyword: Optional[str] = None, #= Query(None, description="搜索关键词"),            
+            author_id: Optional[int] = None,
+            search_type: Literal["general", "author", "title", "content"] = "general",
+            keyword: Optional[str] = None, #= Query(None, description="搜索关键词"),
+            skip: int = 0, #= Query(0, ge=0, description="跳过的记录数"),
+            limit: int = 20, #= Query(20, ge=1, le=100, description="每页记录数"),                 
             sorted_by: Literal["revelance", "created_at", "last_comment_time"] = "revelance",
-            sorted_order: Literal["asc", "desc"] = "desc"
+            sort_order: Literal["asc", "desc"] = "desc"
         ) -> PostList | None:
 
-        # 处理排序字段
+        # 标签子查询
+        tag_subq = (
+            select(post_tag.c.post_id, func.array_agg(Tag.name).label("tags"))
+            .join(Tag, post_tag.c.tag_id == Tag.id)
+            .group_by(post_tag.c.post_id)
+            .subquery()
+        )
+
+        # 基础查询
+        stmt = (select(
+            Post.id,
+            Post.title,
+            User.user_name.label("author_name"),
+            Post.post_status,
+            Post.post_section,
+            tag_subq.c.tags,
+            Post.likes_count,
+            Post.comments_count,
+            Post.created_at,
+            Post.updated_at,
+            Post.last_comment_time
+        ).join(User, User.id == Post.author_id)
+        .outerjoin(tag_subq, tag_subq.c.post_id == Post.id)
+        .where(Post.post_status.in_([PostStatus.PUBLISHED, PostStatus.LOCKED]))
+        )
+
+        # 文章分类
+        if section:
+            stmt = stmt.where(Post.post_section == section)
+
+        # 作者文章列表
+        if author_id:
+            stmt = stmt.where(Post.author_id == author_id)
+
+        # 排序字段映射
+        
         sort_field_map = {
-            "revelance": None,
             "created_at": Post.created_at,
             "last_comment_time": Post.last_comment_time
         }
+
+        # 搜索列表
+        if keyword:
+            # 构建查询词
+            search_query = func.plainto_tsquery("chinese", keyword)
+
+            # 构建搜索向量
+            if search_type == "general":
+                search_vector = func.to_tsvector("chinese", Post.title + " " + Post.content)
+            elif search_type == "author":
+                search_vector = func.to_tsvector("chinese", User.user_name)
+            elif search_type == "title":
+                search_vector = func.to_tsvector("chinese", Post.title)
+            elif search_type == "content":
+                search_vector = func.to_tsvector("chinese", Post.content)
+            
+
+            stmt = stmt.add_columns(
+                func.ts_rank(search_vector, search_query).label("rank")
+            ).where(search_vector.op('@@')(search_query))
+
+            sort_field_map["revelance"] = func.ts_rank(search_vector, search_query)
+
+
+        # 获得排序字段
         sorted_field = sort_field_map.get(sorted_by)
-        # 搜索作者
-        if by == "author":
-            summary_list, total = await self.post_repo.get_posts_by_author(db, skip, limit, keyword, section, sorted_field, sorted_order)
+        # 排序
+        if sort_order == "asc":
+            stmt = stmt.order_by(sorted_field.asc())
+        elif sort_order == "desc":
+            stmt = stmt.order_by(sorted_field.desc())
+
+        summary_list, total = await self.post_repo.get_posts(db, stmt, skip, limit)
             
         posts = [PostSummary.model_validate(post._mapping) for post in summary_list]
         
@@ -133,3 +165,95 @@ class PostService:
             raise ValueError("文章不存在")
         
         return post
+
+    # 更新文章
+    async def update_post(self, db: AsyncSession, post_id: int, post_in: PostUpdate, current_user: User) -> Post | None:
+        # 先查询文章
+        post = await self.get_post(db, post_id)
+        # 检查权限及状态
+        if post.author_id != current_user.id:
+            raise ValueError("无权限更新文章")
+        if post.post_status == PostStatus.DELETED:
+            raise ValueError("文章不存在")
+        if post.post_status == PostStatus.LOCKED:
+            raise ValueError("文章已锁定")
+        if post.post_status == PostStatus.PUBLISHED and post_in.post_status == PostStatus.DRAFT:
+            raise ValueError("已发布文章无法改为草稿")
+        if post_in.post_status == PostStatus.LOCKED or post_in.post_status == PostStatus.DELETED:
+            raise ValueError("操作不允许")
+        # 提取原标签
+        pre_tags = post.tags
+        pre_tag_names = {tag.name for tag in pre_tags}
+        # 提取新标签
+        if 'tag_names' in post_in.model_fields_set:
+            tag_names = list(set(post_in.tag_names))
+        # 提取新标题、内容等
+        update_data = {**post_in.model_dump(exclude_unset=True, exclude={"tag_names"})}
+        # 对比更新，只更新改变的字段
+        
+        changed_data = {}
+        for field, value in update_data.items():
+            if getattr(post, field) != value:                
+                changed_data[field] = value
+
+        tags_changed = False
+        if pre_tag_names != set(tag_names):
+            tags_changed = True
+
+        if changed_data or tags_changed:
+            changed_data['updated_at'] = datetime.now(timezone.utc)
+            post = await self.post_repo.update_post(db, post_id, changed_data)
+            await db.refresh(post, attribute_names=["author"])
+
+        # 处理标签
+
+        if tags_changed:
+            if tag_names:
+                tags = await self.create_or_get_tags(db, tag_names)
+            else:
+                tags = []
+            tag_ids = [tag.id for tag in tags]
+            await self.post_repo.update_post_tags(db, post.id, tag_ids)
+            await db.refresh(post, attribute_names=["tags"])
+
+        await db.commit()
+        
+        new_post = await self.get_post(db, post_id)
+        return new_post
+
+    # 删除文章
+    # 软删除：将文章状态改为删除
+
+
+    # 管理员删除文章
+    async def admin_delete_post(self, db: AsyncSession, post_id: int, current_user: User):
+        if current_user.role != UserRole.ADMIN:
+            raise ValueError("无管理员权限")
+        post = await self.get_post(db, post_id)
+        if post.post_status == PostStatus.DELETED:
+            raise ValueError("文章不存在")
+        if post.author.role == UserRole.ADMIN:
+            raise ValueError("管理员无法删除管理员文章")
+        delete_data = {
+            "deleted_at": datetime.now(timezone.utc),
+            "deleted_by_id": current_user.id,
+            "post_status": PostStatus.DELETED
+        }
+        await self.post_repo.soft_delete_post(db, post_id, delete_data)
+        await db.commit()
+
+    # 作者删除文章
+    async def author_delete_post(self, db: AsyncSession, post_id: int, current_user: User):
+        post = await self.get_post(db, post_id)
+        print("执行到获取文章后")
+        if post.author_id != current_user.id:
+            raise ValueError("无删除权限")
+        if post.post_status == PostStatus.DELETED:
+            raise ValueError("文章不存在")
+        delete_data = {
+            "deleted_at": datetime.now(timezone.utc),
+            "deleted_by_id": current_user.id,
+            "post_status": PostStatus.DELETED
+        }
+        await self.post_repo.soft_delete_post(db, post_id, delete_data)
+        await db.commit()

@@ -1,6 +1,6 @@
 services:
   postgres:
-    image: postgres:16-alpine
+    image: ghcr.io/mnixry/postgres-zhparser:16
     container_name: community-postgres-dev
     environment:
       POSTGRES_USER: ${POSTGRES_USER}

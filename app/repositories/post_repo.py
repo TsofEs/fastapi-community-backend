@@ -1,5 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, update, delete, and_, or_, insert
+from sqlalchemy import select, func, update, delete, and_, or_, insert, Select, not_
 from sqlalchemy.orm import selectinload
 from typing import Literal, Optional
 from sqlalchemy.orm import InstrumentedAttribute
@@ -46,13 +46,11 @@ class PostRepository:
             tags.append(tag)
         await db.flush()
         
-        
-        
         return tags
     
     # 更新文章-标签关联
     #采用 Core 风格手动控制
-    async def update_post_tags(self, db: AsyncSession, post_id: int, tag_ids: list[int]) -> None:
+    async def update_post_tags(self, db: AsyncSession, post_id: int, tag_ids: list[int]):
     
         # 删除旧关联
         await db.execute(delete(post_tag).where(post_tag.c.post_id == post_id))
@@ -71,105 +69,51 @@ class PostRepository:
     """
 
     # 获取用户文章列表
-    async def get_posts_by_author(
-            self,
-            db: AsyncSession,
-            author_id: int,
-            skip: int,
-            limit: int,
-            sorted_by: InstrumentedAttribute = Post.created_at,
-            sort_order: Literal["asc", "desc"] = "desc"
-    ):
-        
-        tag_subq = (
-            select(post_tag.c.post_id, func.array_agg(Tag.name).label("tags"))
-            .join(Tag, post_tag.c.tag_id == Tag.id)
-            .group_by(post_tag.c.post_id)
-            .subquery()
-        )
-        base_stmt = (
-            select(
-                Post.id,
-                Post.title,
-                User.user_name.label("author_name"),
-                Post.post_status,
-                Post.post_section,
-                tag_subq.c.tags,
-                Post.likes_count,
-                Post.comments_count,
-                Post.last_comment_time,
-                Post.created_at,
-                Post.updated_at                
-                ).join(User, User.id == Post.author_id)
-                .outerjoin(tag_subq, Post.id == tag_subq.c.post_id)
-                .where(and_(Post.author_id == author_id, Post.post_status.in_([PostStatus.PUBLISHED, PostStatus.LOCKED])))
-        )
-        count_stmt = select(func.count()).where(and_(Post.author_id == author_id, Post.post_status.in_([PostStatus.PUBLISHED, PostStatus.LOCKED])))
-        
-        if sort_order == "asc":
-            base_stmt = base_stmt.order_by(sorted_by.asc())
-        else:
-            base_stmt = base_stmt.order_by(sorted_by.desc())
-        
-        stmt = base_stmt.offset(skip).limit(limit)
-        result = await db.execute(stmt)
-        
-        total = await db.execute(count_stmt)
-        
-        return result.all(), total.scalar()
-
     # 搜索文章列表
     async def get_posts(
             self,
             db: AsyncSession,
-            section: Optional[PostSection] = None,
-            search_type: Literal["comprehensive", "author", "title", "content"] = "comprehensive",
+            stmt: Select,
             skip: int = 0,
-            limit: int = 20,
-            sorted_by: InstrumentedAttribute = Post.created_at,
-            sort_order: Literal["asc", "desc"] = "desc"
+            limit: int = 20
     ):
-        tag_subq = (
-            select(post_tag.c.post_id, func.array_agg(Tag.name).label("tags"))
-            .join(Tag, post_tag.c.tag_id == Tag.id)
-            .group_by(post_tag.c.post_id)
-            .subquery()
-        )
-        base_stmt = (
-            select(
-                Post.id,
-                Post.title,
-                User.user_name.label("author_name"),
-                Post.post_status,
-                Post.post_section,
-                tag_subq.c.tags,
-                Post.likes_count,
-                Post.comments_count,
-                Post.last_comment_time,
-                Post.created_at,
-                Post.updated_at                
-                ).join(User, User.id == Post.author_id)
-                .outerjoin(tag_subq, Post.id == tag_subq.c.post_id)
-                .where(Post.post_status.in_([PostStatus.PUBLISHED, PostStatus.LOCKED]))
-        )
-                
-        if section:
-            base_stmt = base_stmt.where(Post.post_section == section)
+        count_stmt = (select(func.count()).select_from(stmt.subquery()))
+        result = await db.execute(stmt.offset(skip).limit(limit))
+        count = await db.execute(count_stmt)
+        return result.all(), count.scalar()
 
-        count_stmt = (select(func.count()).select_from(base_stmt.subquery())) # 用基础查询创建一个子查询，统计文章数量
-        if sort_order == "asc":
-            base_stmt = base_stmt.order_by(sorted_by.asc())
-        else:
-            base_stmt = base_stmt.order_by(sorted_by.desc())
-        stmt = base_stmt.offset(skip).limit(limit)
-        result = await db.execute(stmt)
-        total = await db.execute(count_stmt)
         
-        
-        return result.all(), total.scalar()
 
     # 获取文章详情
     async def get_post_by_id(self, db: AsyncSession, post_id: int) -> Post | None:
-        result = await db.execute(select(Post).where(Post.id == post_id).options(selectinload(Post.tags)))
         
-        return result.scalar_one_or_none()
+        result = await db.execute(select(Post).where(Post.id == post_id).options(selectinload(Post.tags), selectinload(Post.author)))
+        
+        post = result.scalar_one_or_none()
+        
+        
+        return post
+
+    # 更新文章
+    async def update_post(self, db: AsyncSession, post_id: int, update_data: dict):
+        result = await db.execute(
+            update(Post)
+            .where(
+                Post.id == post_id,
+            )
+            .values(update_data)
+            .returning(Post)
+        )
+        await db.flush()
+        post= result.scalar_one_or_none()
+        return post
+
+    # 软删除文章
+    async def soft_delete_post(self, db: AsyncSession, post_id: int, delete_data: dict):
+        await db.execute(
+            update(Post)
+            .where(
+                Post.id == post_id,
+            ).values(delete_data)
+        )
+        await db.flush()
