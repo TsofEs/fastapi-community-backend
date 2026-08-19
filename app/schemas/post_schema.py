@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, field_serializer
 from typing import Optional, List, Any
 from datetime import datetime
 
@@ -27,12 +27,15 @@ class PostResponse(BaseModel):
     title: str = Field(..., max_length=255, description="文章标题")
     content: str = Field(..., max_length=50000, description="文章内容")
     author_id: int = Field(..., description="作者ID")
+    author: str = Field(..., description="用户名")
     post_status: PostStatus = Field(..., description="发布状态")
     post_section: PostSection = Field(..., description="文章分类")
     tags: List[str] = Field(None, description="文章标签")
     likes_count: int = Field(..., description="点赞数")
+    is_liked: bool = Field(False, description="是否点赞")
     comments_count: int = Field(..., description="评论数")
     bookmarked_count: int = Field(..., description="收藏数")
+    is_bookmarked: bool = Field(False, description="是否收藏")
     created_at: datetime = Field(..., description="创建时间")
     updated_at: datetime = Field(..., description="更新时间")
 
@@ -43,9 +46,25 @@ class PostResponse(BaseModel):
         if v and hasattr(v[0], "name"):
             return [tag.name for tag in v]
         return v
+    # author 对象转换为用户名
+    @field_validator("author", mode="before")
+    @classmethod
+    def extract_author_name(cls, v):
+        if v and hasattr(v, "user_name"):
+            return v.user_name
+        return v
+
+    @field_serializer("created_at")
+    def serialize_created_at(self, dt: datetime) -> str:
+        print("created_at序列化了1次")
+        return dt.isoformat()
+    @field_serializer("updated_at")
+    def serialize_updated_at(self, dt: datetime) -> str:
+        return dt.isoformat()
 
     class Config:
         from_attributes = True
+
 
 # 文章概要数据模型
 class PostSummary(BaseModel):

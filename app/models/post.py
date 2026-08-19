@@ -1,7 +1,7 @@
 from sqlalchemy import Integer, String, Text, DateTime, ForeignKey
 from sqlalchemy.orm import relationship, Mapped, mapped_column
 from enum import Enum
-from sqlalchemy import Enum as SAEnum
+from sqlalchemy import Index, text, Enum as SAEnum
 from datetime import datetime, timezone
 from typing import Optional
 
@@ -63,3 +63,11 @@ class Post(Base):
     bookmarked_by = relationship("User", secondary="user_bookmark", back_populates="bookmarks")
     liked_by = relationship("User", secondary="post_like", back_populates="liked_posts")
     tags = relationship("Tag", secondary="post_tag", back_populates="posts")
+
+    __table_args__ = (
+        Index(
+            'idx_posts_search_zh',  # 索引名
+            text("to_tsvector('chinese'::regconfig, (title::text || ' '::text) || COALESCE(content, ''::text))"),
+            postgresql_using='gin'
+        ),
+    )

@@ -1,4 +1,4 @@
-from pydantic import BaseModel, EmailStr, field_validator, Field
+from pydantic import BaseModel, EmailStr, field_validator, Field, field_serializer
 from datetime import datetime
 from typing import Optional
 
@@ -46,6 +46,7 @@ class UserInfo(BaseModel):
     user_name: str
     email: EmailStr
     mobile_number: Optional[str]
+    avatar_key: Optional[str]
     role: UserRole
     status: AccountStatus
     followings_count: int
@@ -57,6 +58,11 @@ class UserInfo(BaseModel):
     # 允许从 ORM 模型转换
     class Config:
         from_attributes = True
+
+    # datetime 序列化
+    @field_serializer("created_at")
+    def serialize_created_at(self, dt: datetime) -> str:
+        return dt.isoformat()
     
 
 # 刷新令牌请求数据模型

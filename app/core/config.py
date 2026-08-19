@@ -28,6 +28,17 @@ class Settings(BaseSettings):
     db_pool_pre_ping: bool = True
     db_echo: bool = True
     redis_max_connections: int = 10
+
+    # FEED 流配置
+    feed_push_threshold: int = Field(..., env="FEED_PUSH_THRESHOLD")
+    feed_max_length: int = Field(..., env="FEED_MAX_LENGTH")
+    feed_page_size: int = Field(..., env="FEED_PAGE_SIZE")
+
+    # SDK 配置
+    cos_secret_id: str = Field(..., env="COS_SECRET_ID")
+    cos_secret_key: str = Field(..., env="COS_SECRET_KEY")
+    cos_region: str = Field(..., env="COS_REGION")
+    cos_bucket: str = Field(..., env="COS_BUCKET")
     
 
     @property

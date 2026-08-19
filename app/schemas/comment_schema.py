@@ -19,6 +19,8 @@ class CommentResponse(BaseModel):
     floor_number: Optional[int] = Field(None, description="楼层数")
     parent_id: Optional[int] = Field(None, description="父级评论ID")
     content: str = Field(..., min_length=5, max_length=50000, description="评论内容")
+    likes_count: int = Field(..., description="点赞数")
+    is_liked: bool = Field(False, description="是否点赞")
     created_at: datetime = Field(..., description="创建时间")
     updated_at: Optional[datetime] = Field(None, description="更新时间")
 

@@ -1,10 +1,12 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, update, delete, and_, or_, union_all
+from sqlalchemy import select, func, update, delete, and_, or_, union_all, exists
 from sqlalchemy.orm import selectinload
 from datetime import datetime
+from typing import Optional
 
 from app.models.comment import Comment, CommentStatus
 from app.models.post import Post
+from app.models.association import comment_like
 
 class CommentRepository:
     # 查询评论文章
@@ -67,8 +69,8 @@ class CommentRepository:
         return comment
 
     # 评论列表
-    async def get_post_comments(self, db: AsyncSession, post_id: int, skip: int = 0, limit: int = 10):
-        stmt = (select(Comment)
+    async def get_post_comments(self, db: AsyncSession, post_id: int, skip: int = 0, limit: int = 10, current_user_id: Optional[int] = None):
+        stmt = (select(Comment, exists().where(comment_like.c.comment_id == Comment.id, comment_like.c.user_id == current_user_id).label("is_liked"))
                .where(
                    and_(Comment.post_id == post_id, Comment.parent_id.is_(None), Comment.comment_status == CommentStatus.PUBLISHED)
                )
@@ -79,10 +81,10 @@ class CommentRepository:
         )
         total = await db.execute(select(func.count()).select_from(stmt.subquery()))
         result = await db.execute(stmt)
-        return result.scalars().all(), total.scalar()
+        return result.all(), total.scalar()
 
     # 子评论列表
-    async def get_sub_comments(self, db: AsyncSession, parent_id: int, skip: int = 0, limit: int = 5):
+    async def get_sub_comments(self, db: AsyncSession, parent_id: int, skip: int = 0, limit: int = 5, current_user_id: Optional[int] = None):
         base = (select(Comment)
                 .where(Comment.parent_id == parent_id, Comment.comment_status == CommentStatus.PUBLISHED)
                 .cte("sub_tree", recursive=True)
@@ -96,7 +98,7 @@ class CommentRepository:
         comment_list = result.all()        
         comment_id_list = [comment.id for comment in comment_list]
         result = await db.execute(
-            select(Comment)
+            select(Comment, exists().where(comment_like.c.comment_id == Comment.id, comment_like.c.user_id == current_user_id).label("is_liked"))
             .where(Comment.id.in_(comment_id_list))
             .options(selectinload(Comment.commentator))
             .order_by(Comment.created_at.asc())
@@ -104,7 +106,7 @@ class CommentRepository:
             .limit(limit)
         )
             
-        return result.scalars().all()
+        return result.all()
 
     # 更新评论
     async def update_comment(self, db: AsyncSession, comment_id: int, update_data: dict) -> Comment | None:

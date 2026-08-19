@@ -1,3 +1,4 @@
+import json
 from sqlalchemy import select, update, or_, func
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
@@ -9,6 +10,8 @@ from app.models.refresh_token import RefreshToken
 from app.models.post import Post, PostStatus
 from app.core import security, config
 from app.core.redis_client import redis_client
+from app.models.association import user_bookmark, user_follows
+from app.schemas.user_schema import UserInfo
 
 BLACKLIST_KEY_PREFIX = "blacklist"
 
@@ -144,11 +147,32 @@ async def update_user_info(db: AsyncSession, user_id: int, user_name: str, email
 
     await db.flush()
     await db.refresh(user)
+    cache_key = f"user: {user_id}"
+    await redis_client.delete(cache_key)
     return user
 
 # 发帖时增加用户发帖数量
 async def increase_posts_count(db: AsyncSession, user_id: int) -> None:
     await db.execute(update(User).where(User.id == user_id).values(posts_count = User.posts_count + 1))
+    await db.flush()
+
+# 删贴时减少用户发帖数量
+async def decrease_posts_count(db: AsyncSession, user_id: int) -> None:
+    await db.execute(update(User).where(User.id == user_id).values(posts_count = User.posts_count - 1))
+    await db.flush()
+
+# 删贴时减少用户收藏数量
+async def decrease_bookmarks_count(db: AsyncSession, post_id: int) -> None:
+    user_search = await db.execute(select(user_bookmark.c.user_id).where(user_bookmark.c.post_id == post_id))
+    user_ids = user_search.scalars().all()
+    await db.execute(update(User).where(User.id.in_(user_ids)).values(bookmarks_count = User.bookmarks_count - 1))
+    await db.flush()
+
+# 恢复文章时增加用户收藏数量
+async def increase_bookmarks_count(db: AsyncSession, post_id: int) -> None:
+    user_search = await db.execute(select(user_bookmark.c.user_id).where(user_bookmark.c.post_id == post_id))
+    user_ids = user_search.scalars().all()
+    await db.execute(update(User).where(User.id.in_(user_ids)).values(bookmarks_count = User.bookmarks_count + 1))
     await db.flush()
 
 
@@ -159,15 +183,18 @@ async def count_user_posts(db: AsyncSession, user_id: int) -> int:
 
 # 实时查询用户粉丝数
 async def count_user_followers(db: AsyncSession, user_id: int) -> int:
-    pass
+    result = await db.execute(select(func.count()).where(user_follows.c.following_id == user_id))
+    return result.scalar_one_or_none()
 
 # 实时查询用户关注数
 async def count_user_followings(db: AsyncSession, user_id: int) -> int:
-    pass
+    result = await db.execute(select(func.count()).where(user_follows.c.follower_id == user_id))
+    return result.scalar_one_or_none()
 
 # 实时查询用户收藏数
 async def count_user_bookmarks(db: AsyncSession, user_id: int) -> int:
-    pass
+    result = await db.execute(select(func.count()).where(user_bookmark.c.user_id == user_id))
+    return result.scalar_one_or_none()
 
 # 更新用户统计信息
 async def refresh_user_stats(
@@ -197,3 +224,22 @@ async def refresh_user_stats(
     await db.flush()
     return user
 
+# 获取用户信息 + redis 缓存
+async def get_user_info(user_id: int, db: AsyncSession):
+    cache_key = f"user:{user_id}"
+    cached = await redis_client.get(cache_key)
+    if cached is not None:
+        await redis_client.expire(cache_key, 600)
+        user_info = json.loads(cached)
+        return UserInfo.model_validate(user_info)
+    user = await db.get(User, user_id)
+    if not user:
+        return None
+    user_info = UserInfo.model_validate(user).model_dump()
+    await redis_client.setex(cache_key, 600, json.dumps(user_info))
+    return UserInfo.model_validate(user)
+
+# 用户注销账号
+async def user_close_account(db: AsyncSession, user_id: int):
+    await db.execute(update(User).where(User.id == user_id).values(status=AccountStatus.DELETED, deleted_at=datetime.now(timezone.utc)))
+    await db.flush()

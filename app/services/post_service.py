@@ -1,5 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func
+from sqlalchemy import select, func, exists
 from typing import Optional
 from typing import Literal
 from datetime import datetime, timezone
@@ -7,7 +7,7 @@ from datetime import datetime, timezone
 from app.models.user import User, UserRole
 from app.models.post import Post, PostStatus, PostSection
 from app.models.tag import Tag
-from app.models.association import post_tag
+from app.models.association import post_tag, user_bookmark
 from app.schemas.post_schema import PostCreate, PostList, PostSummary, PostUpdate
 from app.repositories.post_repo import PostRepository
 from app.repositories import user_repo
@@ -159,7 +159,7 @@ class PostService:
         return result
 
     # 获取文章详情
-    async def get_post(self, db: AsyncSession, post_id: int) -> Post | None:
+    async def get_post(self, db: AsyncSession, post_id: int):
         post = await self.post_repo.get_post_by_id(db, post_id)
         if post is None or post.post_status == PostStatus.DELETED:
             raise ValueError("文章不存在")
@@ -182,8 +182,7 @@ class PostService:
         if post_in.post_status == PostStatus.LOCKED or post_in.post_status == PostStatus.DELETED:
             raise ValueError("操作不允许")
         # 提取原标签
-        pre_tags = post.tags
-        pre_tag_names = {tag.name for tag in pre_tags}
+        pre_tag_names = set(post.tags)
         # 提取新标签
         if 'tag_names' in post_in.model_fields_set:
             tag_names = list(set(post_in.tag_names))
@@ -230,8 +229,9 @@ class PostService:
         if current_user.role != UserRole.ADMIN:
             raise ValueError("无管理员权限")
         post = await self.get_post(db, post_id)
-        if post.post_status == PostStatus.DELETED:
+        if not post or post.post_status == PostStatus.DELETED:
             raise ValueError("文章不存在")
+        pre_status = post.post_status
         if post.author.role == UserRole.ADMIN:
             raise ValueError("管理员无法删除管理员文章")
         delete_data = {
@@ -240,12 +240,39 @@ class PostService:
             "post_status": PostStatus.DELETED
         }
         await self.post_repo.soft_delete_post(db, post_id, delete_data)
+        if pre_status == PostStatus.PUBLISHED or pre_status == PostStatus.LOCKED:
+            await user_repo.decrease_posts_count(db, current_user.id)
+            await user_repo.decrease_bookmarks_count(db, post_id)
         await db.commit()
+
+    # 管理员恢复文章
+    async def admin_restore_post(self, db: AsyncSession, post_id: int, current_user: User):
+        if current_user.role != UserRole.ADMIN:
+            raise ValueError("无管理员权限")
+        post = await self.get_post(db, post_id)
+        if not post:
+            raise ValueError("文章不存在")
+        author_id = post.author_id
+        if post.post_status != PostStatus.DELETED:
+            raise ValueError("非删除状态的文章无法恢复")
+        if post.author.role == UserRole.ADMIN:
+            raise ValueError("管理员无法恢复管理员文章")
+        restore_data = {
+            "deleted_at": None,
+            "deleted_by_id": None,
+            "post_status": PostStatus.PUBLISHED
+        }
+        await self.post_repo.restore_post(db, post_id, restore_data)
+        await user_repo.increase_posts_count(db, author_id)
+        await user_repo.increase_bookmarks_count(db, post_id)
+        await db.commit()
+        post = await self.get_post(db, post_id)
+        return post
 
     # 作者删除文章
     async def author_delete_post(self, db: AsyncSession, post_id: int, current_user: User):
         post = await self.get_post(db, post_id)
-        print("执行到获取文章后")
+        pre_status = post.post_status
         if post.author_id != current_user.id:
             raise ValueError("无删除权限")
         if post.post_status == PostStatus.DELETED:
@@ -256,4 +283,44 @@ class PostService:
             "post_status": PostStatus.DELETED
         }
         await self.post_repo.soft_delete_post(db, post_id, delete_data)
+        if pre_status == PostStatus.PUBLISHED or pre_status == PostStatus.LOCKED:
+            await user_repo.decrease_posts_count(db, current_user.id)
+            await user_repo.decrease_bookmarks_count(db, post_id)
         await db.commit()
+
+    # 收藏文章列表
+    async def get_bookmarked_posts(self, db: AsyncSession, user_id: int, skip: int = 0, limit: int = 20):
+        # 需利用get_posts代码
+        # 标签子查询
+        tag_subq = (
+            select(post_tag.c.post_id, func.array_agg(Tag.name).label("tags"))
+            .join(Tag, Tag.id == post_tag.c.tag_id)
+            .group_by(post_tag.c.post_id)
+            .subquery()
+        )
+
+        stmt = (
+            select(
+                Post.id,
+                Post.title,
+                User.user_name.label("author_name"),
+                Post.post_status,
+                Post.post_section,
+                tag_subq.c.tags,
+                Post.likes_count,
+                Post.comments_count,
+                Post.created_at,
+                Post.updated_at,
+                Post.last_comment_time
+            ).join(User, User.id == Post.author_id)
+            .outerjoin(tag_subq, tag_subq.c.post_id == Post.id)
+            .where(
+                Post.post_status.in_([PostStatus.PUBLISHED, PostStatus.LOCKED]), 
+                exists().where(user_bookmark.c.post_id == Post.id, user_bookmark.c.user_id == user_id)
+            )
+        )
+        stmt = stmt.order_by(Post.created_at.desc())
+        summary_list, total = await self.post_repo.get_posts(db, stmt, skip, limit)
+        posts = [PostSummary.model_validate(summary._mapping) for summary in summary_list]
+        result = PostList(page=skip // limit + 1, posts=posts, size=limit, total=total)
+        return PostList.model_validate(result)

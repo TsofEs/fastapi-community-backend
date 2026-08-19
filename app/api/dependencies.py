@@ -1,11 +1,14 @@
 import jwt
 from sqlalchemy.ext.asyncio import AsyncSession
-from fastapi import Depends, HTTPException
+from fastapi import Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordBearer
+from arq import ArqRedis
+from qcloud_cos import CosS3Client
 
 from app.models.user import AccountStatus
 from app.core import database, security
 from app.services import user_service
+from app.utils.cos_client import get_cos_client
 
 
 oauth2scheme = OAuth2PasswordBearer(tokenUrl="api/v1/auth/login")
@@ -42,3 +45,18 @@ async def get_current_user(token: str = Depends(oauth2scheme), db: AsyncSession 
         raise HTTPException(status_code=401, detail={"message": "Authentication failed", "code": "Account_Disabled"})
     
     return user
+
+# 可选登录状态
+async def get_current_user_optional(token: str = Depends(oauth2scheme), db: AsyncSession = Depends(database.get_db)):
+    try:
+        return await get_current_user(token, db)
+    except Exception:
+        return None
+
+# 定义 ARQ 连接池依赖
+async def get_arq_pool(request: Request) -> ArqRedis:
+    return request.app.state.arq_pool
+
+# 定义 COS 客户端实例依赖注入
+async def get_cos_client_dep() -> CosS3Client:
+    return get_cos_client()

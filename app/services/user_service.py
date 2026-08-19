@@ -10,6 +10,7 @@ from app.repositories import user_repo
 from app.models.user import User, AccountStatus
 from app.schemas import user_schema
 from app.core import security
+from app.core.redis_client import redis_client
 
 
 
@@ -206,10 +207,19 @@ async def update_user_info(db: AsyncSession, user: User, user_in: user_schema.Up
 async def refresh_user_stats(db, user_id: int) -> User | None:
     # 统计并更新 User 表中发帖数，收藏数，粉丝数，关注数字段
     posts_count = await user_repo.count_user_posts(db, user_id)
-    print("posts_count", posts_count)
     bookmarks_count = await user_repo.count_user_bookmarks(db, user_id)
     followers_count = await user_repo.count_user_followers(db, user_id)
     followings_count = await user_repo.count_user_followings(db, user_id)
     user = await user_repo.refresh_user_stats(db, user_id, posts_count, bookmarks_count, followers_count, followings_count)
     await db.commit()
     return user
+
+# 获取用户信息 + redis 缓存
+async def get_user_info(user_id: int, db: AsyncSession) -> user_schema.UserInfo | None:
+    user = await user_repo.get_user_info(db, user_id)
+    return user
+
+# 用户注销账号
+async def user_close_account(db: AsyncSession, user_id: int) -> None:
+    await user_repo.user_close_account(db, user_id)
+    await db.commit()

@@ -1,3 +1,4 @@
+import json
 from sqlalchemy.ext.asyncio import AsyncSession
 from sqlalchemy import select, func, update, delete, and_, or_, insert, Select, not_
 from sqlalchemy.orm import selectinload
@@ -9,7 +10,10 @@ from app.models.tag import Tag
 from app.models.user import User
 from app.models.comment import Comment
 from app.models.association import post_tag
+from app.schemas.post_schema import PostResponse
+from app.core.redis_client import redis_client
 
+POST_KEY_PREFIX = "post:"
 
 class PostRepository:
     # 新增帖子
@@ -86,13 +90,35 @@ class PostRepository:
 
     # 获取文章详情
     async def get_post_by_id(self, db: AsyncSession, post_id: int) -> Post | None:
+        cache_key = f"{POST_KEY_PREFIX}:{post_id}"
+        cached_post = await redis_client.hgetall(cache_key)
+        if cached_post:
+            await redis_client.expire(cache_key, 600)
+            decoded_post = {}
+            for k, v in cached_post.items():
+                key = k.decode() if isinstance(k, bytes) else k
+                value = v.decode() if isinstance(v, bytes) else v
+                decoded_post[key] = value
+            if "tags" in decoded_post:
+                decoded_post["tags"] = json.loads(decoded_post["tags"])
+            decoded_post["is_liked"] = json.loads(decoded_post["is_liked"])
+            decoded_post["is_bookmarked"] = json.loads(decoded_post["is_bookmarked"])
+            post = PostResponse.model_validate(decoded_post)
+            return post
         
-        result = await db.execute(select(Post).where(Post.id == post_id).options(selectinload(Post.tags), selectinload(Post.author)))
-        
+        result = await db.execute(select(Post).where(Post.id == post_id).options(selectinload(Post.tags), selectinload(Post.author)))        
         post = result.scalar_one_or_none()
-        
-        
-        return post
+        if post is None:
+            return None
+
+        data = PostResponse.model_validate(post).model_dump()
+        if "tags" in data:
+            data["tags"] = json.dumps(data["tags"])
+        data["is_liked"] = json.dumps(data["is_liked"])
+        data["is_bookmarked"] = json.dumps(data["is_bookmarked"])
+        await redis_client.hset(cache_key, mapping=data)
+        await redis_client.expire(cache_key, 600)
+        return PostResponse.model_validate(post)
 
     # 更新文章
     async def update_post(self, db: AsyncSession, post_id: int, update_data: dict):
@@ -106,6 +132,8 @@ class PostRepository:
         )
         await db.flush()
         post= result.scalar_one_or_none()
+        cached_key = f"post:{post_id}"
+        await redis_client.delete(cached_key)
         return post
 
     # 软删除文章
@@ -117,3 +145,16 @@ class PostRepository:
             ).values(delete_data)
         )
         await db.flush()
+
+    # 恢复文章
+    async def restore_post(self, db: AsyncSession, post_id: int, restore_data: dict):
+        result = await db.execute(
+            update(Post)
+            .where(
+                Post.id == post_id,
+            ).values(restore_data)
+            .returning(Post)
+        )
+        post = result.scalar_one_or_none()
+        await db.flush()
+        return post

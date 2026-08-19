@@ -1,10 +1,10 @@
 from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi.params import Query
-from typing import Optional, Literal
+from typing import Optional
 
 from app.core.database import get_db
-from app.api.dependencies import get_current_user
+from app.api.dependencies import get_current_user, get_current_user_optional
 from app.models.user import User
 from app.schemas import comment_schema
 from app.repositories.comment_repo import CommentRepository
@@ -34,11 +34,12 @@ async def get_comments(
     post_id: int,
     db: AsyncSession = Depends(get_db),
     page: int = Query(1, ge=0, description="当前页面"),
-    limit: int = Query(10, ge=1, le=100, description="每页记录数")
+    limit: int = Query(10, ge=1, le=100, description="每页记录数"),
+    current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     skip = (page - 1) * limit
     try:
-        commentlist = await comment_service.get_post_comments(db, post_id, skip, limit)
+        commentlist = await comment_service.get_post_comments(db, post_id, skip, limit, current_user)
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     result = comment_schema.CommentList.model_validate(commentlist)
@@ -50,10 +51,11 @@ async def get_sub_comments(
     root_id: int,
     db: AsyncSession = Depends(get_db),
     page: int = Query(1, ge=0, description="当前页面"),
-    limit: int = Query(5, ge=1, le=100, description="每页记录数")
+    limit: int = Query(5, ge=1, le=100, description="每页记录数"),
+    current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     skip = (page - 1) * limit
-    commentlist = await comment_service.get_sub_comments(db, root_id, skip, limit)
+    commentlist = await comment_service.get_sub_comments(db, root_id, skip, limit, current_user)
     return commentlist
 
 # 修改评论

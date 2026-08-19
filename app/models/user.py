@@ -30,6 +30,7 @@ class User(Base):
     status: Mapped[AccountStatus] = mapped_column(SAEnum(AccountStatus), server_default=AccountStatus.ACTIVE.name)
     user_name: Mapped[str] = mapped_column(String(20), unique=True, index=True, nullable=False)
     mobile_number: Mapped[Optional[str]] = mapped_column(String(20), unique=True, nullable=True)
+    avatar_key: Mapped[Optional[str]] = mapped_column(String(500), nullable=True)
     hashed_password: Mapped[str] = mapped_column(String(255), nullable=False)
     token_version: Mapped[int] = mapped_column(Integer, server_default="0")
     followings_count: Mapped[int] = mapped_column(Integer, server_default="0")

@@ -1,11 +1,13 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone
+from typing import Optional
 
 from app.models.user import User, UserRole
 from app.models.comment import Comment, CommentStatus
 from app.models.post import Post, PostStatus
 from app.repositories.comment_repo import CommentRepository
 from app.schemas.comment_schema import CommentCreate, CommentResponse, CommentList, CommentUpdate
+from app.models.association import comment_like
 
 class CommentService:
     # 初始化
@@ -36,13 +38,16 @@ class CommentService:
         return comment
 
     # 根评论列表
-    async def get_post_comments(self, db: AsyncSession, post_id: int, skip: int = 0, limit: int = 10) -> CommentList:
-        root_comments, total = await self.comment_repo.get_post_comments(db, post_id, skip, limit)
+    async def get_post_comments(self, db: AsyncSession, post_id: int, skip: int = 0, limit: int = 10, current_user: Optional[User] = None) -> CommentList:
+        current_user_id = current_user.id if current_user else None
+        results, total = await self.comment_repo.get_post_comments(db, post_id, skip, limit, current_user_id)
         comment_tree = []
-        for root_comment in root_comments:
-            sub_comments = await self.comment_repo.get_sub_comments(db, root_comment.id)
-            sub_comments = [CommentResponse.model_validate(comment) for comment in sub_comments]
+        for result in results:
+            root_comment, is_liked = result
             root_comment = CommentResponse.model_validate(root_comment)
+            root_comment.is_liked = is_liked
+            sub_commentlist = await self.get_sub_comments(db, root_comment.id, current_user=current_user)
+            sub_comments = sub_commentlist.comment_tree
             comment_tree.append({"root_comment": root_comment, "replies":sub_comments})
         
         commentlist = CommentList(comment_tree=comment_tree, page=skip // limit + 1, size=limit, total=total)
@@ -51,11 +56,17 @@ class CommentService:
         return commentlist
 
     # 子评论列表
-    async def get_sub_comments(self, db: AsyncSession, parent_id: int, skip: int = 0, limit: int = 5) -> CommentList:
-        sub_comments = await self.comment_repo.get_sub_comments(db, parent_id, skip, limit)
-        sub_comments = [CommentResponse.model_validate(comment) for comment in sub_comments]
-        commentlist = CommentList(comment_tree=sub_comments, page=skip // limit + 1, size=limit, total=len(sub_comments))
-        return commentlist
+    async def get_sub_comments(self, db: AsyncSession, parent_id: int, skip: int = 0, limit: int = 5, current_user: Optional[User] = None) -> CommentList:
+        current_user_id = current_user.id if current_user else None
+        results = await self.comment_repo.get_sub_comments(db, parent_id, skip, limit, current_user_id)
+        sub_comments = []
+        for result in results:
+            sub_comment, is_liked = result
+            sub_comment = CommentResponse.model_validate(sub_comment)
+            sub_comment.is_liked = is_liked
+            sub_comments.append(sub_comment)
+        sub_commentlist = CommentList(comment_tree=sub_comments, page=skip // limit + 1, size=limit, total=len(sub_comments))
+        return sub_commentlist
 
     # 修改评论
     async def update_comment(self, db: AsyncSession, comment_id: int, user_id: int, comment_in: CommentUpdate) -> Comment | None:
