@@ -12,6 +12,7 @@ from app.models.comment import Comment
 from app.models.association import post_tag
 from app.schemas.post_schema import PostResponse
 from app.core.redis_client import redis_client
+from app.models.association import user_bookmark
 
 POST_KEY_PREFIX = "post:"
 
@@ -92,6 +93,7 @@ class PostRepository:
     async def get_post_by_id(self, db: AsyncSession, post_id: int) -> Post | None:
         cache_key = f"{POST_KEY_PREFIX}:{post_id}"
         cached_post = await redis_client.hgetall(cache_key)
+        #await redis_client.delete("test_key")
         if cached_post:
             await redis_client.expire(cache_key, 600)
             decoded_post = {}
@@ -132,7 +134,7 @@ class PostRepository:
         )
         await db.flush()
         post= result.scalar_one_or_none()
-        cached_key = f"post:{post_id}"
+        cached_key = f"{POST_KEY_PREFIX}:{post_id}"
         await redis_client.delete(cached_key)
         return post
 
@@ -145,6 +147,8 @@ class PostRepository:
             ).values(delete_data)
         )
         await db.flush()
+        cached_key = f"{POST_KEY_PREFIX}:{post_id}"
+        await redis_client.delete(cached_key)
 
     # 恢复文章
     async def restore_post(self, db: AsyncSession, post_id: int, restore_data: dict):
@@ -157,4 +161,30 @@ class PostRepository:
         )
         post = result.scalar_one_or_none()
         await db.flush()
+        cached_key = f"{POST_KEY_PREFIX}:{post_id}"
+        await redis_client.delete(cached_key)
         return post
+
+    # 增加用户文章数量
+    async def increase_posts_count(self, db: AsyncSession, user_id: int) -> None:
+        await db.execute(update(User).where(User.id == user_id).values(posts_count = User.posts_count + 1))
+        await db.flush()
+
+    # 减少用户文章数量
+    async def decrease_posts_count(self, db: AsyncSession, user_id: int) -> None:
+        await db.execute(update(User).where(User.id == user_id).values(posts_count = User.posts_count - 1))
+        await db.flush()
+
+    # 删贴时减少所有用户文章收藏数
+    async def decrease_bookmarks_count(self, db: AsyncSession, post_id: int) -> None:
+        user_search = await db.execute(select(user_bookmark.c.user_id).where(user_bookmark.c.post_id == post_id))
+        user_ids = user_search.scalars().all()
+        await db.execute(update(User).where(User.id.in_(user_ids)).values(bookmarks_count = User.bookmarks_count - 1))
+        await db.flush()
+
+    # 恢复文章时增加所有用户文章收藏数
+    async def increase_bookmarks_count(self, db: AsyncSession, post_id: int) -> None:
+        user_search = await db.execute(select(user_bookmark.c.user_id).where(user_bookmark.c.post_id == post_id))
+        user_ids = user_search.scalars().all()
+        await db.execute(update(User).where(User.id.in_(user_ids)).values(bookmarks_count = User.bookmarks_count + 1))
+        await db.flush()

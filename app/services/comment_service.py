@@ -8,6 +8,10 @@ from app.models.post import Post, PostStatus
 from app.repositories.comment_repo import CommentRepository
 from app.schemas.comment_schema import CommentCreate, CommentResponse, CommentList, CommentUpdate
 from app.models.association import comment_like
+from app.exceptions import BadRequestError, PermissionError, NotFoundError, ConflictError
+from app.core.redis_client import redis_client
+
+POST_KEY_PREFIX = "post:"
 
 class CommentService:
     # 初始化
@@ -18,14 +22,14 @@ class CommentService:
     async def create_comment(self, db: AsyncSession, user_id: int, comment_in: CommentCreate) -> Comment | None:
         post = await self.comment_repo.get_post_by_id(db, comment_in.post_id)
         if not post:
-            raise ValueError("文章不存在")
+            raise BadRequestError("文章不存在，无法评论")
         if post.post_status != PostStatus.PUBLISHED:
-            raise ValueError("文章无法评论")
+            raise BadRequestError("文章无法评论")
         comment_data = {**comment_in.model_dump(), "user_id": user_id}
         if comment_in.parent_id:
             parent_comment = await self.comment_repo.get_comment_by_id(db, comment_in.parent_id)
             if not parent_comment or parent_comment.comment_status != CommentStatus.PUBLISHED:
-                raise ValueError("父级评论不存在")
+                raise BadRequestError("父级评论不存在，无法评论")
         else:
             # 根评论楼层字段递增，并更新文章楼层数
             comment_data["floor_number"] = await self.comment_repo.increase_post_floor(db, comment_in.post_id)
@@ -33,7 +37,12 @@ class CommentService:
         comment = await self.comment_repo.create_comment(db, comment_data)
         await self.comment_repo.refresh_post_comment_time(db, comment.post_id, comment.created_at)
         await self.comment_repo.increase_post_comments_count(db, comment.post_id)
+        # 删除文章缓存
+        cache_key = f"{POST_KEY_PREFIX}:{comment.post_id}"
+        await redis_client.delete(cache_key)
+
         await db.commit()
+        
         comment = await self.comment_repo.get_comment_by_id(db, comment.id)
         return comment
 
@@ -58,23 +67,23 @@ class CommentService:
     # 子评论列表
     async def get_sub_comments(self, db: AsyncSession, parent_id: int, skip: int = 0, limit: int = 5, current_user: Optional[User] = None) -> CommentList:
         current_user_id = current_user.id if current_user else None
-        results = await self.comment_repo.get_sub_comments(db, parent_id, skip, limit, current_user_id)
+        results, total = await self.comment_repo.get_sub_comments(db, parent_id, skip, limit, current_user_id)
         sub_comments = []
         for result in results:
             sub_comment, is_liked = result
             sub_comment = CommentResponse.model_validate(sub_comment)
             sub_comment.is_liked = is_liked
             sub_comments.append(sub_comment)
-        sub_commentlist = CommentList(comment_tree=sub_comments, page=skip // limit + 1, size=limit, total=len(sub_comments))
+        sub_commentlist = CommentList(comment_tree=sub_comments, page=skip // limit + 1, size=limit, total=total)
         return sub_commentlist
 
     # 修改评论
     async def update_comment(self, db: AsyncSession, comment_id: int, user_id: int, comment_in: CommentUpdate) -> Comment | None:
         comment = await self.comment_repo.get_comment_by_id(db, comment_id)
         if not comment or comment.comment_status != CommentStatus.PUBLISHED:
-            raise ValueError("评论不存在")
+            raise NotFoundError("评论不存在")
         if comment.user_id != user_id:
-            raise ValueError("无权修改该评论")
+            raise PermissionError("无权修改该评论")
         updated_at = datetime.now(timezone.utc)
         update_data = {**comment_in.model_dump(), "updated_at": updated_at}
         await self.comment_repo.update_comment(db, comment.id, update_data)        
@@ -88,22 +97,26 @@ class CommentService:
     async def delete_comment(self, db: AsyncSession, user_id: int, comment_id: int) -> None:
         comment = await self.comment_repo.get_comment_by_id(db, comment_id)
         if not comment or comment.comment_status != CommentStatus.PUBLISHED:
-            raise ValueError("评论不存在")
+            raise NotFoundError("评论不存在")
         if comment.user_id != user_id:
-            raise ValueError("无权删除该评论")
+            raise PermissionError("无权删除该评论")
         await self.comment_repo.delete_comment(db, comment.id)
         await self.comment_repo.decrease_post_comments_count(db, comment.post_id)
+        # 删除文章缓存
+        cache_key = f"{POST_KEY_PREFIX}:{comment.post_id}"
+        await redis_client.delete(cache_key)
+        
         await db.commit()
 
     # 管理员隐藏评论
     async def hide_comment(self, db: AsyncSession, current_user: User, comment_id: int) -> None:
         comment = await self.comment_repo.get_comment_by_id(db, comment_id)
         if not comment or comment.comment_status != CommentStatus.PUBLISHED:
-            raise ValueError("评论不存在")
+            raise NotFoundError("评论不存在")
         if current_user.role != UserRole.ADMIN:
-            raise ValueError("无权隐藏该评论")
+            raise PermissionError("无权隐藏该评论")
         if comment.commentator.role == UserRole.ADMIN:
-            raise ValueError("无法隐藏管理员的评论")
+            raise BadRequestError("无法隐藏管理员的评论")
         await self.comment_repo.hide_comment(db, comment.id)
         await self.comment_repo.decrease_post_comments_count(db, comment.post_id)
         await db.commit()
@@ -112,11 +125,11 @@ class CommentService:
     async def cancel_hide_comment(self, db: AsyncSession, current_user: User, comment_id: int) -> None:
         comment = await self.comment_repo.get_comment_by_id(db, comment_id)
         if not comment or comment.comment_status != CommentStatus.HIDDEN:
-            raise ValueError("评论不存在")
+            raise NotFoundError("评论不存在")
         if current_user.role != UserRole.ADMIN:
-            raise ValueError("无权取消隐藏该评论")
+            raise PermissionError("无权取消隐藏该评论")
         if comment.commentator.role == UserRole.ADMIN:
-            raise ValueError("无法取消隐藏管理员的评论")
+            raise BadRequestError("无法取消隐藏管理员的评论")
         await self.comment_repo.cancel_hide_comment(db, comment.id)
         await self.comment_repo.increase_post_comments_count(db, comment.post_id)
         await db.commit()
@@ -125,7 +138,7 @@ class CommentService:
     async def refresh_post_comments_count(self, db: AsyncSession, post_id: int) -> int | None:
         post = await self.comment_repo.get_post_by_id(db, post_id)
         if not post:
-            raise ValueError("文章不存在")
+            raise NotFoundError("文章不存在")
         count = await self.comment_repo.count_post_comments(db, post_id)
         await db.commit()
         return count

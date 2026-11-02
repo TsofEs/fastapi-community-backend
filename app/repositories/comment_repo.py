@@ -75,11 +75,11 @@ class CommentRepository:
                    and_(Comment.post_id == post_id, Comment.parent_id.is_(None), Comment.comment_status == CommentStatus.PUBLISHED)
                )
                .order_by(Comment.floor_number.asc())
-               .offset(skip)
-               .limit(limit)
+
                .options(selectinload(Comment.commentator))
         )
         total = await db.execute(select(func.count()).select_from(stmt.subquery()))
+        stmt = stmt.offset(skip).limit(limit)
         result = await db.execute(stmt)
         return result.all(), total.scalar()
 
@@ -97,6 +97,7 @@ class CommentRepository:
         result = await db.execute(select(cte))
         comment_list = result.all()        
         comment_id_list = [comment.id for comment in comment_list]
+        total = len(comment_list)
         result = await db.execute(
             select(Comment, exists().where(comment_like.c.comment_id == Comment.id, comment_like.c.user_id == current_user_id).label("is_liked"))
             .where(Comment.id.in_(comment_id_list))
@@ -106,7 +107,7 @@ class CommentRepository:
             .limit(limit)
         )
             
-        return result.all()
+        return result.all(), total
 
     # 更新评论
     async def update_comment(self, db: AsyncSession, comment_id: int, update_data: dict) -> Comment | None:

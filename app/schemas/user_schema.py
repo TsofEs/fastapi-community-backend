@@ -1,4 +1,5 @@
-from pydantic import BaseModel, EmailStr, field_validator, Field, field_serializer
+from fastapi import UploadFile, File
+from pydantic import BaseModel, EmailStr, field_validator, Field, field_serializer, ConfigDict
 from datetime import datetime
 from typing import Optional
 
@@ -25,8 +26,9 @@ class CreateResponse(BaseModel):
     created_at: datetime
 
     # 允许从 ORM 对象转换
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(
+        from_attributes=True
+    )
 
 # 登录数据模型
 class UserLogin(BaseModel):
@@ -56,8 +58,9 @@ class UserInfo(BaseModel):
     created_at: datetime
 
     # 允许从 ORM 模型转换
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(
+        from_attributes=True
+    )
 
     # datetime 序列化
     @field_serializer("created_at")
@@ -76,9 +79,9 @@ class LogoutRequest(BaseModel):
 
 # 请求修改用户信息数据模型
 class UpdateUser(BaseModel):
-    user_name: Optional[str] = Field(None, max_length=20)
-    email: Optional[str] = Field(None, max_length=200)
-    mobile_number: Optional[str] = Field(None, max_length=20)
+    user_name: Optional[str] = Field(None, min_length=3, max_length=20)
+    email: Optional[EmailStr] = Field(None, max_length=200)
+    mobile_number: Optional[str] = Field(None, min_length=1, max_length=20)
 
     # 邮箱字段转换成小写
     @field_validator('email')
@@ -86,4 +89,5 @@ class UpdateUser(BaseModel):
     def lower_email(cls, v:str) -> str:
         if v:
             return v.lower().strip()
+    
 

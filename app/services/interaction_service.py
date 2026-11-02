@@ -8,6 +8,7 @@ from app.models.post import Post, PostStatus
 from app.repositories.interaction_repo import InteractionRepository
 from app.schemas.user_schema import UserInfo
 from app.schemas.interaction_schema import PostInteraction
+from app.exceptions import NotFoundError, BadRequestError
 
 
 class InteractionService:
@@ -29,16 +30,16 @@ class InteractionService:
         if target_type == "post":
             is_post_status_ok = await self.interaction_repo.check_post_status(db, target_id)
             if is_post_status_ok is None:
-                raise ValueError("文章不存在")
+                raise NotFoundError("文章不存在")
             if not is_post_status_ok:
-                raise ValueError("无法点赞该文章")
+                raise BadRequestError("无法点赞该文章")
             result = await self.interaction_repo.toggle_post_like(db, target_id, user_id)
         elif target_type == "comment":
             is_comment_status_ok = await self.interaction_repo.check_comment_status(db, target_id)
             if is_comment_status_ok is None:
-                raise ValueError("评论不存在")
+                raise NotFoundError("评论不存在")
             if not is_comment_status_ok:
-                raise ValueError("无法点赞该评论")
+                raise BadRequestError("无法点赞该评论")
             is_liked = await self.interaction_repo.comment_is_liked(db, target_id, user_id)
             if is_liked:
                 result = await self.interaction_repo.cancel_like_comment(db, target_id, user_id)
@@ -56,9 +57,9 @@ class InteractionService:
     async def toggle_bookmark(self, db: AsyncSession, post_id: int, user_id: int) -> bool:
         is_post_status_ok = await self.interaction_repo.check_post_status(db, post_id)
         if is_post_status_ok is None:
-            raise ValueError("文章不存在")
+            raise NotFoundError("文章不存在")
         if not is_post_status_ok:
-            raise ValueError("无法收藏该文章")
+            raise BadRequestError("无法收藏该文章")
         is_bookmarked = await self.interaction_repo.is_bookmarked(db, post_id, user_id)
         if is_bookmarked:
             result = await self.interaction_repo.cancel_bookmark_post(db, post_id, user_id)
@@ -72,12 +73,12 @@ class InteractionService:
     # 关注
     async def toggle_follow(self, db: AsyncSession, follower_id: int, following_id: int) -> bool:
         if follower_id == following_id:
-            raise ValueError("无法关注自己")
+            raise BadRequestError("无法关注自己")
         is_user_status_ok = await self.interaction_repo.check_user_status(db, following_id)
         if is_user_status_ok is None:
-            raise ValueError("用户不存在")
+            raise NotFoundError("用户不存在")
         if not is_user_status_ok:
-            raise ValueError("无法关注该用户")
+            raise BadRequestError("无法关注该用户")
         is_followed = await self.interaction_repo.is_followed(db, follower_id, following_id)
         if is_followed:
             result = await self.interaction_repo.cancel_follow_user(db, follower_id, following_id)

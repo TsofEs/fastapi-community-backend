@@ -38,7 +38,6 @@ async def sync_worker(redis_client):
                     post_id = int(msg_data['post_id'])
                     user_id = int(msg_data['user_id'])
                     action = msg_data['action']
-                    print(f"处理消息前ID： {msg_id}")
 
                     # 数据库操作
                     service = InteractionService(interaction_repo=InteractionRepository())
@@ -51,11 +50,10 @@ async def sync_worker(redis_client):
                     print(f"处理消息失败： {msg_id}: {e}")
 
 # 定义 feed 流后台推送任务
-async def push_feed_task(ctx, post_id: int, author_id: int, timestamp: int):
+async def push_feed_task(ctx, post_id: int, author_id: int, timestamp):
     feed_service = FeedService(feed_repo=FeedRepository())
     async with AsyncSessionLocal() as db:
         await feed_service.push_to_feed(db, post_id, author_id, timestamp)
-    print("调用了push_feed_task.")
     return f"Feed 流推送完成，文章ID为：{post_id}"
 
 class WorkerSettings:

@@ -1,0 +1,13 @@
+__pycache__
+*.pyc
+.env
+.git
+.gitignore
+README.md
+tests/
+alembic/versions/*.pyc
+.pytest_cache
+.venv
+venv
+.vscode/
+.dockerignore

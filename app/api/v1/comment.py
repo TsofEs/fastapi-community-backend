@@ -16,16 +16,14 @@ comment_repo = CommentRepository()
 comment_service = CommentService(comment_repo)
 
 # 创建评论
-@router.post("/", response_model=comment_schema.CommentResponse)
+@router.post("/", response_model=comment_schema.CommentResponse, status_code=status.HTTP_201_CREATED)
 async def create_comment(
     comment_in: comment_schema.CommentCreate,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> comment_schema.CommentResponse | None:
-    try:
-        comment = await comment_service.create_comment(db, current_user.id, comment_in)
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    comment = await comment_service.create_comment(db, current_user.id, comment_in)
+
     return comment_schema.CommentResponse.model_validate(comment)
 
 # 评论列表
@@ -38,10 +36,8 @@ async def get_comments(
     current_user: Optional[User] = Depends(get_current_user_optional),
 ):
     skip = (page - 1) * limit
-    try:
-        commentlist = await comment_service.get_post_comments(db, post_id, skip, limit, current_user)
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    commentlist = await comment_service.get_post_comments(db, post_id, skip, limit, current_user)
+
     result = comment_schema.CommentList.model_validate(commentlist)
     return result
 
@@ -66,10 +62,8 @@ async def update_comment(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ) -> comment_schema.CommentResponse | None:
-    try:
-        updated_comment = await comment_service.update_comment(db, comment_id, current_user.id, comment_in)
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    updated_comment = await comment_service.update_comment(db, comment_id, current_user.id, comment_in)
+
     return comment_schema.CommentResponse.model_validate(updated_comment)
 
 # 用户删除评论
@@ -79,34 +73,28 @@ async def delete_comment(
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    try:
-        await comment_service.delete_comment(db, current_user.id, comment_id)
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    await comment_service.delete_comment(db, current_user.id, comment_id)
+
     return {"message": f"用户删除评论，评论ID为：{comment_id}" }
 
 # 管理员隐藏评论
-@router.delete("admin/{comment_id}")
+@router.delete("/admin/{comment_id}")
 async def admin_hide_comment(
     comment_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    try:
-        await comment_service.hide_comment(db, current_user, comment_id)
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    await comment_service.hide_comment(db, current_user, comment_id)
+
     return {"message": f"管理员隐藏评论，评论ID为：{comment_id}" }
 
 # 管理员取消隐藏评论
-@router.put("admin/{comment_id}")
+@router.put("/admin/{comment_id}")
 async def admin_cancel_hide_comment(
     comment_id: int,
     db: AsyncSession = Depends(get_db),
     current_user: User = Depends(get_current_user)
 ):
-    try:
-        await comment_service.cancel_hide_comment(db, current_user, comment_id)
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
+    await comment_service.cancel_hide_comment(db, current_user, comment_id)
+
     return {"message": f"管理员恢复隐藏评论，评论ID为：{comment_id}" }

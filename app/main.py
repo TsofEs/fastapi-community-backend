@@ -1,5 +1,6 @@
 import asyncio
 from fastapi import FastAPI
+from fastapi.responses import JSONResponse
 from fastapi.openapi.utils import get_openapi
 from contextlib import asynccontextmanager
 from arq import create_pool
@@ -9,6 +10,7 @@ from app.api.v1 import router as v1_router
 from app.workers.like_sync_worker import sync_worker
 from app.core.redis_client import redis_client
 from app.core.config import settings
+from app.exceptions import AppException
 
 @asynccontextmanager
 async def lifespan(app: FastAPI):
@@ -29,11 +31,27 @@ async def lifespan(app: FastAPI):
         pass # 静默处理异常
 
     # 关闭 ARQ 连接池
-    await arq_pool.close()
+    await arq_pool.aclose()
 
 app = FastAPI(title="Community Backend API", version="0.0.1", swagger_ui_parameters={"persistAuthorization": True}, lifespan=lifespan)
 
 app.include_router(v1_router, prefix="/api")
+
+# 处理 app 业务异常
+@app.exception_handler(AppException)
+async def app_exception_handler(request, exc: AppException):
+    return JSONResponse(
+        status_code=exc.status_code,
+        content={"detail": exc.detail}
+    )
+
+# 处理意外异常
+@app.exception_handler(Exception)
+async def exception_handler(request, exc: Exception):
+    return JSONResponse(
+        status_code=500,
+        content={"detail": "Internal Server Error"}
+    )
 
 @app.get("/")
 async def root():

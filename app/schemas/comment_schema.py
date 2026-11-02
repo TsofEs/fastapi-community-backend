@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator
+from pydantic import BaseModel, Field, field_validator, ConfigDict
 from datetime import datetime
 from typing import Optional
 
@@ -31,8 +31,9 @@ class CommentResponse(BaseModel):
             return v.user_name
         return v
 
-    class Config: 
-        from_attributes = True
+    model_config = ConfigDict(
+        from_attributes=True
+    )
 
 # 评论列表模型
 class CommentList(BaseModel):

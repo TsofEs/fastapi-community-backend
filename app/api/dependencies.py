@@ -4,15 +4,17 @@ from fastapi import Depends, HTTPException, Request
 from fastapi.security import OAuth2PasswordBearer
 from arq import ArqRedis
 from qcloud_cos import CosS3Client
+from typing import Optional
 
 from app.models.user import AccountStatus
 from app.core import database, security
-from app.services import user_service
+from app.repositories.user_repo import UserRepository
+from app.services.user_service import UserService
 from app.utils.cos_client import get_cos_client
 
 
-oauth2scheme = OAuth2PasswordBearer(tokenUrl="api/v1/auth/login")
-
+oauth2scheme = OAuth2PasswordBearer(tokenUrl="api/v1/auth/login", auto_error=False)
+user_service = UserService(user_repo=UserRepository())
 async def get_current_user(token: str = Depends(oauth2scheme), db: AsyncSession = Depends(database.get_db)):
     # 检查 token 是否有效
     try:
@@ -47,7 +49,7 @@ async def get_current_user(token: str = Depends(oauth2scheme), db: AsyncSession 
     return user
 
 # 可选登录状态
-async def get_current_user_optional(token: str = Depends(oauth2scheme), db: AsyncSession = Depends(database.get_db)):
+async def get_current_user_optional(token: Optional[str] = Depends(oauth2scheme), db: AsyncSession = Depends(database.get_db)):
     try:
         return await get_current_user(token, db)
     except Exception:

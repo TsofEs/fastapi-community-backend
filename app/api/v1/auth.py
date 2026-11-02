@@ -5,18 +5,20 @@ from fastapi.security import OAuth2PasswordRequestForm
 from app.models.user import User
 from app.schemas import user_schema
 from app.core import database, security
-from app.services import user_service
+from app.repositories.user_repo import UserRepository
+from app.services.user_service import UserService
 from app.api import dependencies
 
 router = APIRouter(prefix="/auth", tags=["authentication"])
 
+user_service = UserService(user_repo=UserRepository())
 @router.post("/register", response_model=user_schema.CreateResponse)
 async def register(user_in: user_schema.UserCreate, db: AsyncSession = Depends(database.get_db)):
     try:
         user = await user_service.create_user(db, user_in)
-        return user
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e))
+    return user
     
 @router.post("/login", response_model=user_schema.LoginResponse)
 async def login(form_data: OAuth2PasswordRequestForm = Depends(), db: AsyncSession = Depends(database.get_db)):

@@ -13,7 +13,6 @@ from app.schemas.user_schema import UserInfo
 from app.repositories.post_repo import POST_KEY_PREFIX
 
 POST_LIKED_USER_KEY_PREFIX = "post_liked_user:"
-#POST_LIKE_COUNT_KEY_PREFIX = "post_like_count:"
 COMMENT_LIKE_KEY_PREFIX = "comment_like_user:"
 
 LIKE_POST_LUA_SCRIPT = """
@@ -40,10 +39,8 @@ class InteractionRepository:
         cache_key = f"{POST_LIKED_USER_KEY_PREFIX}:{post_id}" 
         # 若该文章点赞集合存在缓存Set，直接返回结果
         if await redis_client.exists(cache_key) > 0:
-            print("查询文章点赞缓存命中")
             return await redis_client.sismember(cache_key, user_id) == 1
         # 缓存不存在，则查询数据库
-        print("查询文章点赞缓存未命中")
         stmt = select(post_like.c.user_id).where(post_like.c.post_id == post_id)
         result = await db.execute(stmt)
         user_ids = result.scalars().all()
@@ -68,10 +65,9 @@ class InteractionRepository:
         post_liked_user_key = f"{POST_LIKED_USER_KEY_PREFIX}:{post_id}"
         post_key = f"{POST_KEY_PREFIX}:{post_id}"
         # 执行 Lua 脚本
-        likes_count = await redis_client.hget(post_key, "likes_count")
-        print(f"likes_count: {likes_count},type: {type(likes_count)}")
+        #likes_count = await redis_client.hget(post_key, "likes_count") /是否删除？
         result = await redis_client.eval(LIKE_POST_LUA_SCRIPT, 2, post_liked_user_key, post_key, user_id)
-        print(f"执行点赞文章 Lua 脚本后: {result}")
+  
         # 发送消息到 Stream
         message = {
             "post_id": post_id,
@@ -84,6 +80,7 @@ class InteractionRepository:
     # 更新文章点赞数据库状态
     async def update_db_post_like(self, db: AsyncSession, post_id: int, user_id: int, action: str):
         stmt = select(post_like).where(and_(post_like.c.post_id == post_id, post_like.c.user_id == user_id))
+        test_post = await db.execute(select(Post).where(Post.id == post_id))
         result = await db.execute(stmt)
         exists = result.first() is not None
         if action == "like":
@@ -95,7 +92,7 @@ class InteractionRepository:
             if not exists:
                 return action == "like"
             await db.execute(post_like.delete().where(and_(post_like.c.post_id == post_id, post_like.c.user_id == user_id)))
-            await db.execute(update(Post).where(Post.id == post_id).values(likes_count=Post.likes_count - 1))
+            update_count = await db.execute(update(Post).where(Post.id == post_id).values(likes_count=Post.likes_count - 1).returning(Post.likes_count))
         await db.flush()
 
         return action == "like"
@@ -136,7 +133,6 @@ class InteractionRepository:
         await db.execute(update(User).where(User.id == user_id).values(bookmarks_count=User.bookmarks_count + 1))
         await db.execute(update(Post).where(Post.id == post_id).values(bookmarked_count=Post.bookmarked_count + 1))
         await db.flush()
-        
 
     # 取消收藏文章
     async def cancel_bookmark_post(self, db: AsyncSession, post_id: int, user_id: int):

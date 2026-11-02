@@ -1,4 +1,4 @@
-import jwt, hashlib, uuid
+import jwt, hashlib, uuid, secrets
 
 from datetime import datetime, timedelta, timezone
 from passlib.context import CryptContext
@@ -7,6 +7,7 @@ from fastapi.security import OAuth2PasswordBearer
 
 from app.core import config
 
+# 慢速自适应密码哈希，自动加盐
 pwd_context = CryptContext(schemes=["bcrypt_sha256"], deprecated="auto")
 
 #oauth2_scheme = OAuth2PasswordBearer(tokenUrl="auth/login")
@@ -17,7 +18,7 @@ def hash_password(password: str) -> str:
 def verify_password(plain_password: str, hashed_password: str) -> bool:
     return pwd_context.verify(plain_password, hashed_password)
 
-# 创建 refresh_token 哈希值
+# 创建 refresh_token 哈希值，快速通用加密哈希方式
 def hash_refresh_token(token: str) -> str:
     return hashlib.sha256(token.encode('utf-8')).hexdigest()
 
@@ -39,7 +40,8 @@ def decode_refresh_token(refresh_token: str) -> dict:
 def generate_refresh_token(user_id: int, expires_delta: timedelta | None = None) -> str:
     
     expire = datetime.now(timezone.utc) + (expires_delta or timedelta(days=config.settings.refresh_token_expire_days))
-    to_encode = {"sub": str(user_id), "exp": expire}
+    jti = secrets.token_urlsafe(32)
+    to_encode = {"sub": str(user_id), "exp": expire, "jti": jti}
     return jwt.encode(to_encode, config.settings.secret_key, algorithm=config.settings.algorithm)
 """
 # 创建 access_token 及 refresh_token

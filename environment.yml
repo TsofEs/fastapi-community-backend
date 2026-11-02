@@ -26,3 +26,4 @@ dependencies:
     - pytest-asyncio
     - redis==5.3.1
     - cos-python-sdk-v5==1.9.44
+    - asgi-lifespan==2.1.0

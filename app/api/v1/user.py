@@ -1,5 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File
+from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from pydantic import EmailStr
 from typing import Literal, Optional
 import time
@@ -9,7 +9,8 @@ from app.api.dependencies import get_current_user, get_cos_client_dep
 from app.models.user import User
 from app.schemas.user_schema import UserInfo, UpdateUser
 from app.core.database import get_db
-from app.services import user_service
+from app.repositories.user_repo import UserRepository
+from app.services.user_service import UserService
 from app.schemas.post_schema import PostList
 from app.repositories.post_repo import PostRepository
 from app.services.post_service import PostService
@@ -18,8 +19,8 @@ from app.core.config import settings
 
 router = APIRouter(prefix="/user", tags=["profile"])
 
-post_repo = PostRepository()
-post_service = PostService(post_repo)
+user_service = UserService(user_repo=UserRepository())
+post_service = PostService(post_repo=PostRepository())
 
 # 查看当前用户信息
 @router.get("/")
@@ -32,44 +33,30 @@ async def get_current_user_info(current_user: User = Depends(get_current_user), 
 
 # 修改用户信息
 @router.patch("/modify", response_model=UserInfo)
-async def update_current_user_info(user_in: UpdateUser, current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    # 检查请求数据格式/待移入业务层
-    if "user_name" in user_in.model_fields_set and user_in.user_name != "" and len(user_in.user_name) < 3:
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="用户名长度不能小于3")
-    if "email" in user_in.model_fields_set and user_in.email is not None and user_in.email != "" and user_in.email and not isinstance(user_in.email, EmailStr):
-        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="邮箱格式错误")
+async def update_current_user_info(
+    current_user: User = Depends(get_current_user), 
+    db: AsyncSession = Depends(get_db), 
+    user_name: Optional[str] = Form(None),
+    email: Optional[EmailStr] = Form(None),
+    mobile_number: Optional[str] = Form(None),
+    avatar_file: Optional[UploadFile] = File(None),
+    cos_client: Optional[CosS3Client] = Depends(get_cos_client_dep)
+):
+    
+    user_in = UpdateUser(
+        email=email,
+        mobile_number=mobile_number,
+        user_name=user_name
+    )
+
+    if avatar_file:
+        if avatar_file.size > 1024 * 1024 * 2:
+            raise HTTPException(status_code=status.HTTP_413_CONTENT_TOO_LARGE, detail="文件大小不能超过2MB")
     try:
-        user = await user_service.update_user_info(db, current_user, user_in)
+        user = await user_service.update_user_info(db, current_user, user_in, cos_client, avatar_file)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e))
     return UserInfo.model_validate(user)
-
-# 上传/修改头像
-@router.post("/me/avatar")
-async def upload_avatar(
-    file: UploadFile = File(...),
-    current_user: User = Depends(get_current_user),
-    cos_client: CosS3Client = Depends(get_cos_client_dep),
-    db: AsyncSession = Depends(get_db)
-):
-    if file.size > 1024 * 1024 * 2:
-        raise HTTPException(status_code=status.HTTP_413_REQUEST_ENTITY_TOO_LARGE, detail="文件大小不能超过2MB")
-    try:
-        avatar_key = f"avatars/{current_user.id}_{int(time.time())}.{file.filename.split('.')[-1]}"
-        current_user.avatar_key = avatar_key
-        await redis_client.delete(f"user:{current_user.id}")
-        # 上传新头像至 COS
-        cos_client.put_object(
-            Bucket=settings.cos_bucket,
-            Key=avatar_key,
-            Body=file.file,
-            ContentType=file.content_type
-        )
-        await db.commit()
-    except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
-    return {"message": "头像修改成功"}
-
 
 # 查询用户发帖列表
 @router.get("/posts", response_model=PostList)

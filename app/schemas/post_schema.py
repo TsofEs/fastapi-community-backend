@@ -1,4 +1,4 @@
-from pydantic import BaseModel, Field, field_validator, field_serializer
+from pydantic import BaseModel, Field, field_validator, field_serializer, ConfigDict
 from typing import Optional, List, Any
 from datetime import datetime
 
@@ -7,16 +7,16 @@ from app.models.tag import Tag
 
 # 创建文章数据模型
 class PostCreate(BaseModel):
-    title: str = Field(..., max_length=255, description="文章标题")
-    content: str = Field(..., max_length=50000, description="文章内容")
+    title: str = Field(..., min_length=1, max_length=255, description="文章标题")
+    content: str = Field(..., min_length=1, max_length=50000, description="文章内容")
     post_status: Optional[PostStatus] = Field(None, description="发布状态")
     post_section: Optional[PostSection] = Field(None, description="文章分类")
     tag_names: Optional[List[str]] = Field(None, description="标签名列表")
 
 # 更新文章数据模型
 class PostUpdate(BaseModel):
-    title: str = Field(..., max_length=255, description="文章标题")
-    content: str = Field(..., max_length=50000, description="文章内容")
+    title: str = Field(..., min_length=1, max_length=255, description="文章标题")
+    content: str = Field(..., min_length=1, max_length=50000, description="文章内容")
     post_status: PostStatus = Field(..., description="发布状态")
     post_section: PostSection = Field(..., description="文章分类")
     tag_names: Optional[List[str]] = Field(None, description="标签名列表")
@@ -56,14 +56,14 @@ class PostResponse(BaseModel):
 
     @field_serializer("created_at")
     def serialize_created_at(self, dt: datetime) -> str:
-        print("created_at序列化了1次")
         return dt.isoformat()
     @field_serializer("updated_at")
     def serialize_updated_at(self, dt: datetime) -> str:
         return dt.isoformat()
 
-    class Config:
-        from_attributes = True
+    model_config = ConfigDict(
+        from_attributes=True
+    )
 
 
 # 文章概要数据模型
