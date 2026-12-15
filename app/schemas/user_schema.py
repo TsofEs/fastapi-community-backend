@@ -1,5 +1,11 @@
-from fastapi import UploadFile, File
-from pydantic import BaseModel, EmailStr, field_validator, Field, field_serializer, ConfigDict
+from pydantic import (
+    BaseModel, 
+    EmailStr, 
+    field_validator, 
+    Field, 
+    field_serializer, 
+    ConfigDict
+)
 from datetime import datetime
 from typing import Optional
 
@@ -9,6 +15,7 @@ from app.models.user import UserRole, AccountStatus
 class UserCreate(BaseModel):
     user_name: str = Field(..., min_length=3, max_length=20)
     email: EmailStr = Field(..., max_length=200)
+    verification_code: str = Field(..., min_length=6, max_length=6)
     password: str = Field(..., min_length=6)
     mobile_number: Optional[str] = Field(None, min_length=1, max_length=20)
 

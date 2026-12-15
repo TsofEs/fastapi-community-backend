@@ -2,11 +2,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi import APIRouter, Depends, HTTPException, status, Query, UploadFile, File, Form
 from pydantic import EmailStr
 from typing import Literal, Optional
-import time
 from qcloud_cos import CosS3Client
+from arq import ArqRedis
 
-from app.api.dependencies import get_current_user, get_cos_client_dep
-from app.models.user import User
+from app.api.dependencies import get_current_user, get_cos_client_dep, get_arq_pool
+from app.models.user import User, AccountStatus, UserRole
 from app.schemas.user_schema import UserInfo, UpdateUser
 from app.core.database import get_db
 from app.repositories.user_repo import UserRepository
@@ -17,19 +17,16 @@ from app.services.post_service import PostService
 from app.core.redis_client import redis_client
 from app.core.config import settings
 
-router = APIRouter(prefix="/user", tags=["profile"])
+router = APIRouter(prefix="/user", tags=["user"])
 
 user_service = UserService(user_repo=UserRepository())
 post_service = PostService(post_repo=PostRepository())
 
 # 查看当前用户信息
 @router.get("/")
-async def get_current_user_info(current_user: User = Depends(get_current_user), db: AsyncSession = Depends(get_db)):
-    try:
-        user = await user_service.refresh_user_stats(db, current_user.id)
-    except Exception as e:
-        raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
-    return UserInfo.model_validate(user)
+async def get_current_user_info(current_user: User = Depends(get_current_user)):
+
+    return UserInfo.model_validate(current_user)
 
 # 修改用户信息
 @router.patch("/modify", response_model=UserInfo)
@@ -102,9 +99,35 @@ async def get_user_info(user_id: int, db: AsyncSession = Depends(get_db), cos_cl
 
 # 用户注销账号
 @router.post("/close")
-async def user_close_account(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user)):
+async def user_close_account(db: AsyncSession = Depends(get_db), current_user: User = Depends(get_current_user), arq_pool: ArqRedis = Depends(get_arq_pool)):
     try:
-        await user_service.user_close_account(db, current_user.id)
+        await user_service.user_close_account(db, current_user.id, arq_pool)
     except Exception as e:
         raise HTTPException(status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=str(e))
     return {f"账号已注销，账号ID: {current_user.id}"}
+
+# 管理员封禁/解封用户
+@router.patch("/admin/users/{user_id}/status")
+async def admin_update_user_status(
+    user_id: int,
+    to_status: Literal[AccountStatus.INACTIVE, AccountStatus.ACTIVE],
+    detail: str = Query(None, min_length=3, max_length=100, description="操作原因"),
+    db: AsyncSession = Depends(get_db),
+    admin: User = Depends(get_current_user),
+    arq_pool: ArqRedis = Depends(get_arq_pool)
+):
+    user = await user_service.admin_update_user_status(db, admin, user_id, to_status, detail, arq_pool)
+    return {"message": f"用户名：{user.user_name}，ID：{user.id}账号状态已更新为：{to_status.value}"}
+
+
+# 超级管理员授予/取消管理员权限
+@router.patch("/admin/users/{user_id}/role")
+async def admin_update_user_role(
+    user_id: int,
+    role: Literal[UserRole.MEMBER, UserRole.ADMIN],
+    db: AsyncSession = Depends(get_db),
+    current_user: User = Depends(get_current_user),
+    arq_pool: ArqRedis = Depends(get_arq_pool)
+):
+    user = await user_service.super_admin_update_user_role(db, current_user, user_id, role, arq_pool)
+    return {"message": f"管理员权限变更，用户名：{user.user_name}，角色已更新为：{role.value}"}

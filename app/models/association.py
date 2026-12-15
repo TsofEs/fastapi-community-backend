@@ -2,11 +2,9 @@ from sqlalchemy import (
     Column,
     ForeignKey,
     Integer,
-    String,
     Table,
    
 )
-from sqlalchemy.orm import mapped_column
 from app.core import database
 
 # =======中间表===========

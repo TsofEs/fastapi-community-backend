@@ -1,13 +1,7 @@
-from arq.connections import RedisSettings
-
 import asyncio
-from sqlalchemy.ext.asyncio import AsyncSession
 from app.core.database import AsyncSessionLocal
 from app.services.interaction_service import InteractionService
 from app.repositories.interaction_repo import InteractionRepository
-from app.services.feed_service import FeedService
-from app.repositories.feed_repo import FeedRepository
-from app.core.config import settings
 
 async def sync_worker(redis_client):
     stream_key = "post_likes"
@@ -48,16 +42,3 @@ async def sync_worker(redis_client):
                     await redis_client.xack(stream_key, group_name, msg_id)
                 except Exception as e:
                     print(f"处理消息失败： {msg_id}: {e}")
-
-# 定义 feed 流后台推送任务
-async def push_feed_task(ctx, post_id: int, author_id: int, timestamp):
-    feed_service = FeedService(feed_repo=FeedRepository())
-    async with AsyncSessionLocal() as db:
-        await feed_service.push_to_feed(db, post_id, author_id, timestamp)
-    return f"Feed 流推送完成，文章ID为：{post_id}"
-
-class WorkerSettings:
-    redis_settings = RedisSettings.from_dsn(settings.redis_url)
-    functions = [push_feed_task]
-    max_jobs = 10
-    job_timeout = 60

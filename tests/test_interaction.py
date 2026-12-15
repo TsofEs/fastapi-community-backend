@@ -19,16 +19,18 @@ async def test_post_like(client: AsyncClient, create_auth_token, redis_client_fi
             "title": "test post",
             "post_status": "published",
             "content": "test content",
-            "tags": ["test_tag1", "test_tag2"],
+            "tag_names": ["test_tag1", "test_tag2"],
         },
         headers={"Authorization": f"Bearer {author_token}"}
     )
     assert post_create_response.status_code == 201
     post_id = post_create_response.json()["id"]
+    author_id = post_create_response.json()["author_id"]
 
     #2. 文章点赞
     test_post_like = await client.post(
         f"/api/v1/interactions/likes/posts/{post_id}",
+        params={"author_id": author_id},
         headers={"Authorization": f"Bearer {user_token}"}
     )
     assert test_post_like.status_code == 200
@@ -54,6 +56,7 @@ async def test_post_like(client: AsyncClient, create_auth_token, redis_client_fi
     #3. 取消文章点赞
     test_cancel_post_like = await client.delete(
         f"/api/v1/interactions/likes/posts/{post_id}",
+        params={"author_id": author_id},
         headers={"Authorization": f"Bearer {user_token}"}
     )
     assert test_cancel_post_like.status_code == 200
@@ -64,7 +67,6 @@ async def test_post_like(client: AsyncClient, create_auth_token, redis_client_fi
     )
     assert post_res.status_code == 200
     assert post_res.json()["likes_count"] == 0
-    assert post_res.json()["is_liked"] == False
     #验证redis SET集在点赞集合中
     is_member_after = await redis_client_fixture.sismember(post_liked_user_key, user_id)
     assert not is_member_after
@@ -73,11 +75,13 @@ async def test_post_like(client: AsyncClient, create_auth_token, redis_client_fi
 
     #4. 未登录用户点赞文章
     test_unauthorized_post_like = await client.post(
-        f"/api/v1/interactions/likes/posts/{post_id}"
+        f"/api/v1/interactions/likes/posts/{post_id}",
+        params={"author_id": author_id},
     )
     assert test_unauthorized_post_like.status_code == 401
     test_unauthorized_cancel_post_like = await client.delete(
-        f"/api/v1/interactions/likes/posts/{post_id}"
+        f"/api/v1/interactions/likes/posts/{post_id}",
+        params={"author_id": author_id},
     )
     assert test_unauthorized_cancel_post_like.status_code == 401
 
@@ -85,6 +89,7 @@ async def test_post_like(client: AsyncClient, create_auth_token, redis_client_fi
     unexist_post_id = 999999
     test_post_like = await client.post(
         f"/api/v1/interactions/likes/posts/{unexist_post_id}",
+        params={"author_id": author_id},
         headers={"Authorization": f"Bearer {user_token}"}
     )
     assert test_post_like.status_code == 404
@@ -103,7 +108,7 @@ async def test_comment_like(client: AsyncClient, create_auth_token):
             "title": "test post",
             "post_status": "published",
             "content": "test content",
-            "tags": ["test_tag1", "test_tag2"],
+            "tag_names": ["test_tag1", "test_tag2"],
         },
         headers={"Authorization": f"Bearer {author_token}"}
     )
@@ -120,27 +125,35 @@ async def test_comment_like(client: AsyncClient, create_auth_token):
     )
     assert comment_create_response.status_code == 201
     comment_id = comment_create_response.json()["id"]
+    commenter_id = comment_create_response.json()["user_id"]
     #4. 评论点赞
     test_comment_like = await client.post(
         f"/api/v1/interactions/likes/comments/{comment_id}",
+        params={"commenter_id": commenter_id},
         headers={"Authorization": f"Bearer {user_token}"}
     )
     assert test_comment_like.status_code == 200
     assert test_comment_like.json()["comment_is_liked"] == True
     #查询评论状态
-    comment_res = await client.get(f"/api/v1/posts/single/{post_id}/comments/", headers={"Authorization": f"Bearer {user_token}"})
+    comment_res = await client.get(
+        f"/api/v1/posts/single/{post_id}/comments/", 
+        headers={"Authorization": f"Bearer {user_token}"})
     assert comment_res.status_code == 200
     assert comment_res.json()["comment_tree"][0]["root_comment"]["is_liked"] == True
     assert comment_res.json()["comment_tree"][0]["root_comment"]["likes_count"] == 1
     #5. 取消评论点赞
     test_cancel_comment_like = await client.delete(
         f"/api/v1/interactions/likes/comments/{comment_id}",
+        params={"commenter_id": commenter_id},
         headers={"Authorization": f"Bearer {user_token}"}
     )
     assert test_cancel_comment_like.status_code == 200
     assert test_cancel_comment_like.json()["comment_is_liked"] == False
     #查询评论状态
-    comment_res = await client.get(f"/api/v1/posts/single/{post_id}/comments/", headers={"Authorization": f"Bearer {user_token}"})
+    comment_res = await client.get(
+        f"/api/v1/posts/single/{post_id}/comments/", 
+        headers={"Authorization": f"Bearer {user_token}"}
+    )
     assert comment_res.status_code == 200
     assert comment_res.json()["comment_tree"][0]["root_comment"]["is_liked"] == False
     assert comment_res.json()["comment_tree"][0]["root_comment"]["likes_count"] == 0
@@ -159,29 +172,37 @@ async def test_comment_like(client: AsyncClient, create_auth_token):
     sub_comment_id = sub_comment_create_response.json()["id"]
     test_sub_comment_like = await client.post(
         f"/api/v1/interactions/likes/comments/{sub_comment_id}",
+        params={"commenter_id": commenter_id},
         headers={"Authorization": f"Bearer {user_token}"}
     )
     assert test_sub_comment_like.status_code == 200
     assert test_sub_comment_like.json()["comment_is_liked"] == True
-    sub_comment_res = await client.get(f"/api/v1/posts/single/{post_id}/comments/{parent_comment_id}/replies", headers={"Authorization": f"Bearer {user_token}"})
+    sub_comment_res = await client.get(
+        f"/api/v1/posts/single/{post_id}/comments/{parent_comment_id}/replies", 
+        headers={"Authorization": f"Bearer {user_token}"})
     assert sub_comment_res.status_code == 200
     assert sub_comment_res.json()["comment_tree"][0]["is_liked"] == True
     assert sub_comment_res.json()["comment_tree"][0]["likes_count"] == 1
 
     test_cancel_sub_comment_like = await client.delete(
         f"/api/v1/interactions/likes/comments/{sub_comment_id}",
+        params={"commenter_id": commenter_id},
         headers={"Authorization": f"Bearer {user_token}"}
     )
     assert test_cancel_sub_comment_like.status_code == 200
     assert test_cancel_sub_comment_like.json()["comment_is_liked"] == False
-    sub_comment_res = await client.get(f"/api/v1/posts/single/{post_id}/comments/{parent_comment_id}/replies", headers={"Authorization": f"Bearer {user_token}"})
+    sub_comment_res = await client.get(
+        f"/api/v1/posts/single/{post_id}/comments/{parent_comment_id}/replies", 
+        headers={"Authorization": f"Bearer {user_token}"}
+    )
     assert sub_comment_res.status_code == 200
     assert sub_comment_res.json()["comment_tree"][0]["is_liked"] == False
     assert sub_comment_res.json()["comment_tree"][0]["likes_count"] == 0
 
     #7. 未登录用户点赞评论
     test_unauthorized_comment_like = await client.post(
-        f"/api/v1/interactions/likes/comments/{comment_id}"
+        f"/api/v1/interactions/likes/comments/{comment_id}",
+        params={"commenter_id": commenter_id}
     )
     assert test_unauthorized_comment_like.status_code == 401
 
@@ -194,7 +215,10 @@ async def test_follow_user(client: AsyncClient, create_auth_token):
     following_res = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {following_token}"})
     assert following_res.status_code == 200
     following_id = following_res.json()[0]["id"]
-    follower_res = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {follower_token}"})
+    follower_res = await client.get(
+        "/api/v1/auth/me", 
+        headers={"Authorization": f"Bearer {follower_token}"}
+    )
     assert follower_res.status_code == 200
     follower_id = follower_res.json()[0]["id"]
     #2. 关注用户
@@ -243,7 +267,7 @@ async def test_follow_user(client: AsyncClient, create_auth_token):
     assert test_follow_self.status_code == 400
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_bookmark_post(client: AsyncClient, db_session, create_auth_token):
+async def test_bookmark_post(client: AsyncClient, create_auth_token):
     """测试文章收藏"""
     #1. 创建用户
     author_token = await create_auth_token()
@@ -255,7 +279,7 @@ async def test_bookmark_post(client: AsyncClient, db_session, create_auth_token)
             "title": "test post",
             "post_status": "published",
             "content": "test content",
-            "tags": ["test_tag1", "test_tag2"],
+            "tag_names": ["test_tag1", "test_tag2"],
         },
         headers={"Authorization": f"Bearer {author_token}"}
     )

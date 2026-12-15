@@ -2,9 +2,10 @@ from fastapi import APIRouter, Depends, HTTPException, status
 from sqlalchemy.ext.asyncio import AsyncSession
 from fastapi.params import Query
 from typing import Optional
+from arq import ArqRedis
 
 from app.core.database import get_db
-from app.api.dependencies import get_current_user, get_current_user_optional
+from app.api.dependencies import get_current_user, get_current_user_optional, get_arq_pool
 from app.models.user import User
 from app.schemas import comment_schema
 from app.repositories.comment_repo import CommentRepository
@@ -20,10 +21,11 @@ comment_service = CommentService(comment_repo)
 async def create_comment(
     comment_in: comment_schema.CommentCreate,
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    arq_pool: ArqRedis = Depends(get_arq_pool)
 ) -> comment_schema.CommentResponse | None:
-    comment = await comment_service.create_comment(db, current_user.id, comment_in)
-
+    
+    comment = await comment_service.create_comment(db, current_user.id, comment_in, arq_pool)
     return comment_schema.CommentResponse.model_validate(comment)
 
 # 评论列表
@@ -81,10 +83,12 @@ async def delete_comment(
 @router.delete("/admin/{comment_id}")
 async def admin_hide_comment(
     comment_id: int,
+    detail: str = Query(None, min_length=3, max_length=100, description="隐藏原因"),
     db: AsyncSession = Depends(get_db),
-    current_user: User = Depends(get_current_user)
+    current_user: User = Depends(get_current_user),
+    arq_pool: ArqRedis = Depends(get_arq_pool)
 ):
-    await comment_service.hide_comment(db, current_user, comment_id)
+    await comment_service.hide_comment(db, current_user, comment_id, detail, arq_pool)
 
     return {"message": f"管理员隐藏评论，评论ID为：{comment_id}" }
 

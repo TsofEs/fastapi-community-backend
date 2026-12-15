@@ -2,8 +2,6 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime
 
 from app.core.config import settings
-from app.core.database import AsyncSessionLocal
-from app.core.redis_client import redis_client
 from app.repositories.feed_repo import FeedRepository
 from app.schemas.feed_schema import FeedPostResponse
 

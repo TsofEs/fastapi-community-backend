@@ -1,15 +1,16 @@
 from sqlalchemy.ext.asyncio import AsyncSession
 from datetime import datetime, timezone
 from typing import Optional
+from arq import ArqRedis
 
 from app.models.user import User, UserRole
 from app.models.comment import Comment, CommentStatus
-from app.models.post import Post, PostStatus
+from app.models.post import PostStatus
 from app.repositories.comment_repo import CommentRepository
 from app.schemas.comment_schema import CommentCreate, CommentResponse, CommentList, CommentUpdate
-from app.models.association import comment_like
-from app.exceptions import BadRequestError, PermissionError, NotFoundError, ConflictError
+from app.exceptions import BadRequestError, PermissionError, NotFoundError
 from app.core.redis_client import redis_client
+from app.utils.redis_utils import mark_post_hot_dirty
 
 POST_KEY_PREFIX = "post:"
 
@@ -19,7 +20,7 @@ class CommentService:
         self.comment_repo = comment_repo
 
     # 创建评论
-    async def create_comment(self, db: AsyncSession, user_id: int, comment_in: CommentCreate) -> Comment | None:
+    async def create_comment(self, db: AsyncSession, user_id: int, comment_in: CommentCreate, arq_pool: ArqRedis) -> Comment | None:
         post = await self.comment_repo.get_post_by_id(db, comment_in.post_id)
         if not post:
             raise BadRequestError("文章不存在，无法评论")
@@ -27,7 +28,7 @@ class CommentService:
             raise BadRequestError("文章无法评论")
         comment_data = {**comment_in.model_dump(), "user_id": user_id}
         if comment_in.parent_id:
-            parent_comment = await self.comment_repo.get_comment_by_id(db, comment_in.parent_id)
+            parent_comment = await db.get(Comment, comment_in.parent_id)
             if not parent_comment or parent_comment.comment_status != CommentStatus.PUBLISHED:
                 raise BadRequestError("父级评论不存在，无法评论")
         else:
@@ -42,8 +43,24 @@ class CommentService:
         await redis_client.delete(cache_key)
 
         await db.commit()
+
+        # 评论数变化会影响热度，标记待重算
+        await mark_post_hot_dirty(comment.post_id)
         
         comment = await self.comment_repo.get_comment_by_id(db, comment.id)
+
+        # 执行 arq 任务：向被评论人发送通知
+        if not comment.parent_id:
+            action_type = "post_comment"
+            receiver_id = post.author_id
+            target_id = post.id
+        else:
+            action_type = "comment_reply"
+            receiver_id = parent_comment.user_id
+            target_id = parent_comment.id
+        unique_key = f"{action_type}:{comment.id}"
+        await arq_pool.enqueue_job("create_notification_task", action_type, user_id, receiver_id, comment.id, target_id, None, unique_key)
+
         return comment
 
     # 根评论列表
@@ -108,8 +125,11 @@ class CommentService:
         
         await db.commit()
 
+        # 评论数变化会影响热度，标记待重算
+        await mark_post_hot_dirty(comment.post_id)
+
     # 管理员隐藏评论
-    async def hide_comment(self, db: AsyncSession, current_user: User, comment_id: int) -> None:
+    async def hide_comment(self, db: AsyncSession, current_user: User, comment_id: int, detail, arq_pool: ArqRedis) -> None:
         comment = await self.comment_repo.get_comment_by_id(db, comment_id)
         if not comment or comment.comment_status != CommentStatus.PUBLISHED:
             raise NotFoundError("评论不存在")
@@ -120,6 +140,12 @@ class CommentService:
         await self.comment_repo.hide_comment(db, comment.id)
         await self.comment_repo.decrease_post_comments_count(db, comment.post_id)
         await db.commit()
+
+        # 评论数变化会影响热度，标记待重算
+        await mark_post_hot_dirty(comment.post_id)
+
+        # 执行 arq 任务：向评论作者发送通知
+        await arq_pool.enqueue_job("create_notification_task", "comment_hide", current_user.id, comment.user_id, None, comment_id, detail, f"hide_comment:{comment.id}")
 
     # 取消隐藏
     async def cancel_hide_comment(self, db: AsyncSession, current_user: User, comment_id: int) -> None:
@@ -133,6 +159,9 @@ class CommentService:
         await self.comment_repo.cancel_hide_comment(db, comment.id)
         await self.comment_repo.increase_post_comments_count(db, comment.post_id)
         await db.commit()
+
+        # 评论数变化会影响热度，标记待重算
+        await mark_post_hot_dirty(comment.post_id)
 
     # 查询并更新文章评论数
     async def refresh_post_comments_count(self, db: AsyncSession, post_id: int) -> int | None:

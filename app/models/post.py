@@ -1,4 +1,4 @@
-from sqlalchemy import Integer, String, Text, DateTime, ForeignKey
+from sqlalchemy import Integer, String, Boolean, Text, DateTime, ForeignKey
 from sqlalchemy.orm import relationship, Mapped, mapped_column
 from enum import Enum
 from sqlalchemy import Index, text, Enum as SAEnum
@@ -6,7 +6,6 @@ from datetime import datetime, timezone
 from typing import Optional
 
 from app.core.database import Base
-from app.models.user import UserRole
 
 # 帖子状态枚举
 class PostStatus(str, Enum):
@@ -14,13 +13,6 @@ class PostStatus(str, Enum):
     PUBLISHED = "published"
     LOCKED = "locked"
     DELETED = "deleted"
-
-# 帖子热度枚举
-class PostLevel(str, Enum):
-    NORMAL = "normal"
-    ESSENCE = "essence"
-    PINNED = "pinned"
-    HOT = "hot"
 
 # 帖子版块枚举
 class PostSection(str, Enum):
@@ -44,7 +36,9 @@ class Post(Base):
     content: Mapped[str] = mapped_column(Text, nullable=False)
     author_id: Mapped[int] = mapped_column(Integer, ForeignKey("users.id"), nullable=False, index=True)
     post_status: Mapped[PostStatus] = mapped_column(SAEnum(PostStatus), server_default=PostStatus.DRAFT.name)
-    post_level: Mapped[PostLevel] = mapped_column(SAEnum(PostLevel), server_default=PostLevel.NORMAL.name)
+    is_pinned: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    is_essence: Mapped[bool] = mapped_column(Boolean, server_default="false")
+    views_count: Mapped[int] = mapped_column(Integer, server_default="0")
     post_section: Mapped[PostSection] = mapped_column(SAEnum(PostSection), server_default=PostSection.GENERAL.name)
     likes_count: Mapped[int] = mapped_column(Integer, server_default="0")
     comments_count: Mapped[int] = mapped_column(Integer, server_default="0")
@@ -64,6 +58,7 @@ class Post(Base):
     liked_by = relationship("User", secondary="post_like", back_populates="liked_posts")
     tags = relationship("Tag", secondary="post_tag", back_populates="posts")
 
+    # 索引定义
     __table_args__ = (
         Index(
             'idx_posts_search_zh',  # 索引名

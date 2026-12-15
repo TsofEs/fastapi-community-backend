@@ -1,6 +1,6 @@
-# 内容社区 API 服务
+# 社区论坛 API 服务
 
-一个基于FaseAPI + PostgreSQL + REDIS 的社区论坛后端系统。支持发贴、查看贴子、关键字搜索、评论、点赞、收藏等功能。
+一个基于FaseAPI + PostgreSQL + REDIS 的社区论坛后端系统。支持发贴、查看贴子、关键字搜索、评论、点赞、收藏、推送、热门贴等功能。
 
 ## 技术栈
 
@@ -28,40 +28,42 @@ cp .env.example .env
 ```
 .env 中至少需要配置：
 1. App Config
-- APP_NAME=Community Backend
+- APP_NAME
 - APP_ENV
 - APP_DEBUG
 
 2. Database
-- POSTGRES_USER=postgres
-- POSTGRES_PASSWORD=your_password
-- POSTGRES_DB=community_backend_dev
-- DATABASE_URL=postgresql+asyncpg://postgres:your_password@postgres:5432/community_backend_dev
+- POSTGRES_USER
+- POSTGRES_PASSWORD
+- POSTGRES_DB
+- DATABASE_URL
 
 3. Redis
-- REDIS_URL=redis://redis:6379/0
+- REDIS_URL
 
 4. JWT
-- SECRET_KEY=your_secret_key
-- ALGORITHM=HS256
-- ACCESS_TOKEN_EXPIRE_MINUTES=30
-- REFRESH_TOKEN_EXPIRE_DAYS=7
+- SECRET_KEY
+- ALGORITHM
+- ACCESS_TOKEN_EXPIRE_MINUTES
+- REFRESH_TOKEN_EXPIRE_DAYS
 
 5. Feed
-- FEED_PUSH_THRESHOLD=5000
-- FEED_MAX-LENGTH=1000
-- FEED_PAGE_SIZE=20
+- FEED_PUSH_THRESHOLD
+- FEED_MAX_LENGTH
+- FEED_PAGE_SIZE
 
 6. SDK
-- COS_SECRET_ID=your_secret_id
-- COS_SECRET_KEY=your_secret_key
-- COS_REGION=your_region
-- COS_BUCKET=your_bucket_name
+- COS_SECRET_ID
+- COS_SECRET_KEY
+- COS_REGION
+- COS_BUCKET
 
 ### 3. 启动服务
 
 ```bash
 docker compose up --build -d
+# 初始化数据库
+docker compose exec app python scripts/init.py
 ```
 
 ### 4. 验证服务
@@ -114,15 +116,24 @@ uvicorn app.main:app --reload
 | GET | /auth/me | 获取当前用户信息 | V |
 | POST | /posts/ | 创建文章 | V |
 | GET | /posts/ | 获取文章列表（分页+关键字搜索） | X |
+| GET | /posts/hot | 获取热门文章列表 | X |
 | GET | /posts/single/{post_id} | 获取文章详情 | X |
 | PUT | /posts/single/{post_id} | 更新笔记 | V |
 | DELETE | /posts/author/{post_id} | 作者删除文章 | V |
 | DELETE | /posts/admin/{post_id} | 管理员删除文章 | V |
-| PUT | /posts/restore/{post_id} | 管理员恢复文章 | V |
+| PUT | /posts/admin/restore/{post_id} | 管理员恢复文章 | V |
+| PATCH | /posts/admin/{post_id}/essence | 管理员设置精华文章 | V |
+| PATCH | /posts/admin/{post_id}/pin | 管理员设置置顶文章 | V |
 | POST | /posts/single/{post_id}/comments/ | 创建评论 | V |
 | GET | /posts/single/{post_id}/comments/ | 获取评论列表 | X |
 | PUT | /posts/single/{post_id}/comments/{comment_id} | 更新评论 | V |
 | DELETE | /posts/single/{post_id}/comments/{comment_id} | 删除评论 | V |
+| GET | /messages/notifications/ | 获取通知列表 | V |
+| GET | /messages/notifications/unread/ | 获取未读通知列表 | V |
+| PATCH | /messages/notifications/{notif_id}/read | 标记通知为已读 | V |
+| PATCH | /messages/notifications/read-all | 标记所有通知为已读 | V |
+| DELETE | /messages/notifications/{notif_id} | 删除通知 | V |
+| DELETE | /messages/notifications/ | 删除所有通知 | V |
 | DELETE | /posts/single/{post_id}/comments/admin/{comment_id} | 管理员隐藏评论 | V
 | PUT | /posts/single/{post_id}/comments/admin/{comment_id} | 管理员取消隐藏评论 | V
 | POST | /interactions/likes/posts/{post_id} | 点赞文章 | V |
@@ -148,7 +159,7 @@ pip install pytest httpx pytest-asyncio
 pytest tests/ -v
 
 # 运行特定测试文件
-pytest tests/test_auth.py -v
+pytest tests/test_user.py -v
 
 # 显示 print 输出
 pytest tests/ -v -s
@@ -189,12 +200,12 @@ community-backend/
 │   ├── services/
 │   ├── utils/
 |   ├── workers/
+|   ├── scripts/
 |   ├── exceptions
 │   └── main.py
 ├── tests/
 ├── alembic/
 ├── docker-compose.yml
-├── docker-compose.prod.yml
 ├── Dockerfile
 ├── .env.example
 ├── requirements.txt

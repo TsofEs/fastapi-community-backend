@@ -4,7 +4,7 @@ from sqlalchemy import select, func
 from app.core.redis_client import redis_client
 from app.models.association import user_follows, post_tag
 from app.models.user import User, AccountStatus
-from app.models.post import Post, PostSection, PostStatus
+from app.models.post import Post, PostStatus
 from app.models.tag import Tag
 from app.core.config import settings
 

@@ -15,6 +15,7 @@ class CommentResponse(BaseModel):
     id: int = Field(..., description="评论ID")
     comment_status: CommentStatus = Field(..., description="评论状态")
     commentator: str = Field(..., description="评论用户名")
+    user_id: int = Field(..., description="评论用户ID")
     post_id: int = Field(..., description="文章ID")
     floor_number: Optional[int] = Field(None, description="楼层数")
     parent_id: Optional[int] = Field(None, description="父级评论ID")

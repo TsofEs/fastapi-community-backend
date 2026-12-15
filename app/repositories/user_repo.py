@@ -1,38 +1,45 @@
-import json, time
-from fastapi import UploadFile, File
-from sqlalchemy import select, update, or_, func
+import json
+import asyncio
+import time
+from sqlalchemy import select, update, or_, func, delete
 from sqlalchemy.ext.asyncio import AsyncSession
 from typing import Optional
 from datetime import datetime, timedelta, timezone
 from qcloud_cos import CosS3Client
+from arq import ArqRedis
 
 from app.models.user import User, AccountStatus
 from app.models.refresh_token import RefreshToken
 from app.models.post import Post, PostStatus
-from app.core import security, config
+from app.models.comment import Comment
+from app.core import config
 from app.core.redis_client import redis_client
-from app.models.association import user_bookmark, user_follows
+from app.models.association import user_bookmark, user_follows, post_like, comment_like
 from app.schemas.user_schema import UserInfo
 
 BLACKLIST_KEY_PREFIX = "blacklist"
 
+users = User.__table__
+posts = Post.__table__
+comments = Comment.__table__
+
 class UserRepository:
     # 重复注册检查:用户名、邮箱、手机号
-    async def is_registered(self, db: AsyncSession, user_name: Optional[str] = None, email: Optional[str] = None, mobile_number: Optional[str] = None) -> bool:
-        # 只检查非空字段，判断各字段非空时分别添加条件
+    async def is_registered(self, db: AsyncSession, register_data: dict) -> bool:
+        # 只检查非空字段，判断各字段非空时分别添加查询条件
         conditions = []
-        if user_name is not None:
-            conditions.append(User.user_name == user_name)
-        if email is not None:
-            conditions.append(User.email == email)
-        if mobile_number is not None and mobile_number != "":
-            conditions.append(User.mobile_number == mobile_number)
+        if register_data.get("user_name") and register_data["user_name"]:
+            conditions.append(User.user_name == register_data["user_name"])
+        if register_data.get("email") and register_data["email"]:
+            conditions.append(User.email == register_data["email"])
+        if register_data.get("mobile_number") and register_data["mobile_number"] != "":    # 避免空字符串
+            conditions.append(User.mobile_number == register_data["mobile_number"])
         if not conditions:
             return False
-        # 执行查询
         
+        # 执行查询
         existing = await db.execute(select(User).where(or_(*conditions)))
-        return existing.scalar_one_or_none() is not None
+        return existing.first() is not None
 
     # 更改信息重复性检查：用户名、邮箱、手机号
     async def is_occupied(self, db: AsyncSession, user_id: int, unique_data: dict) -> bool:
@@ -51,13 +58,8 @@ class UserRepository:
         return existing.scalar_one_or_none() is not None
 
     # 创建新用户
-    async def create_user(self, db: AsyncSession, user_name: str, email: str, hashed_password: str, mobile_number: Optional[str] = None) -> User:
-        user = User(
-            user_name=user_name, 
-            email=email, 
-            hashed_password=hashed_password,
-            mobile_number=mobile_number
-        )
+    async def create_user(self, db: AsyncSession, register_data: dict) -> User:
+        user = User(**register_data)
         db.add(user)
         await db.flush()
         await db.refresh(user)
@@ -126,6 +128,11 @@ class UserRepository:
         result = await redis_client.get(f"blacklist: {token_jti}") 
         return result is not None
 
+    # 加入 token 黑名单
+    async def blacklist_token(self, token_jti: str, ttl: int) -> None:
+        blacklist_key = f"{BLACKLIST_KEY_PREFIX}: {token_jti}"
+        await redis_client.setex(blacklist_key, ttl, "1")
+
     # 检查 token 版本
     async def check_token_version(self, db: AsyncSession, user_id: int, token_version: int) -> bool:
         result = await db.execute(
@@ -133,11 +140,6 @@ class UserRepository:
             .where(User.id == user_id)
         )
         return result.scalar_one_or_none() == token_version
-
-    # 加入 token 黑名单
-    async def blacklist_token(self, token_jti: str, ttl: int) -> None:
-        blacklist_key = f"{BLACKLIST_KEY_PREFIX}: {token_jti}"
-        await redis_client.setex(blacklist_key, ttl, "1")
 
     # 更新用户信息
     async def update_user_info(self, db: AsyncSession, user_id: int, cos_client: Optional[CosS3Client] | None, update_data: dict) -> User:
@@ -194,25 +196,146 @@ class UserRepository:
         await db.flush()
 
 
-    # 实时查询用户发帖数
-    async def count_user_posts(self, db: AsyncSession, user_id: int) -> int:
-        result = await db.execute(select(func.count()).where(Post.author_id == user_id, Post.post_status.in_([PostStatus.PUBLISHED, PostStatus.LOCKED])))
-        return result.scalar_one_or_none()
 
-    # 实时查询用户粉丝数
-    async def count_user_followers(self, db: AsyncSession, user_id: int) -> int:
-        result = await db.execute(select(func.count()).where(user_follows.c.following_id == user_id))
-        return result.scalar_one_or_none()
+    # 定期校准用户发帖数
+    async def recalc_users_posts_count(self, db: AsyncSession) -> None:
+        # 1. 子查询：按作者ID分组查询每个作者发布的帖子数量
+        count_subq = (
+            select(
+                posts.c.author_id,
+                func.count().label("cnt")
+            )
+            .where(posts.c.post_status.in_([PostStatus.PUBLISHED, PostStatus.LOCKED]))
+            .group_by(posts.c.author_id)
+            .subquery()
+        )
 
-    # 实时查询用户关注数
-    async def count_user_followings(self, db: AsyncSession, user_id: int) -> int:
-        result = await db.execute(select(func.count()).where(user_follows.c.follower_id == user_id))
-        return result.scalar_one_or_none()
+        # 2. 构建一个包含所有用户帖子数的查询，没有帖子的用户帖子数设置为0
+        user_count_subq = (
+            select(
+                users.c.id,
+                func.coalesce(count_subq.c.cnt, 0).label("cnt")
+            )
+            .outerjoin(count_subq, users.c.id == count_subq.c.author_id)
+            .subquery()
+        )
 
-    # 实时查询用户收藏数
-    async def count_user_bookmarks(self, db: AsyncSession, user_id: int) -> int:
-        result = await db.execute(select(func.count()).where(user_bookmark.c.user_id == user_id))
-        return result.scalar_one_or_none()
+        # 3. 更新用户表中post_count与 user_count_subq 查询中不一致的记录
+        stmt = (
+            update(users)
+            .values(posts_count=user_count_subq.c.cnt)
+            .where(
+                users.c.id == user_count_subq.c.id,
+                users.c.status != AccountStatus.DELETED,
+                users.c.posts_count != user_count_subq.c.cnt
+            )
+        )
+        await db.execute(stmt)
+        await db.flush()
+    # 定期校准用户收藏数
+    async def recalc_users_bookmarks_count(self, db: AsyncSession) -> None:
+        # 1. 子查询：按用户ID分组查询每个用户收藏的有效帖子数量
+        count_subq = (
+            select(
+                user_bookmark.c.user_id,
+                func.count().label("cnt")
+            )
+            .join(posts, user_bookmark.c.post_id == posts.c.id)
+            .where(posts.c.post_status.in_([PostStatus.PUBLISHED, PostStatus.LOCKED]))
+            .group_by(user_bookmark.c.user_id)
+            .subquery()
+        )
+
+        # 2. 构建一个包含所有用户收藏数的查询，没有收藏的用户收藏数设置为0
+        user_count_subq = (
+            select(
+                users.c.id,
+                func.coalesce(count_subq.c.cnt, 0).label("cnt")
+            )
+            .outerjoin(count_subq, users.c.id == count_subq.c.user_id)
+            .subquery()
+        )
+
+        # 3. 更新用户表中bookmarks_count与 user_count_subq 查询中不一致的记录
+        stmt = (
+            update(users)
+            .values(bookmarks_count=user_count_subq.c.cnt)
+            .where(
+                users.c.id == user_count_subq.c.id,
+                users.c.status != AccountStatus.DELETED,
+                users.c.bookmarks_count != user_count_subq.c.cnt
+            )
+        )
+        await db.execute(stmt)
+        await db.flush()
+    # 定期校准用户粉丝数
+    async def recalc_users_followers_count(self, db: AsyncSession) -> None:
+        # 1. 子查询：按用户ID分组查询每个用户的粉丝数量
+        count_subq = (
+            select(
+                user_follows.c.following_id,
+                func.count().label("cnt")
+            )
+            .group_by(user_follows.c.following_id)
+            .subquery()
+        )
+
+        # 2. 构建一个包含所有用户粉丝数的查询，没有粉丝的用户粉丝数设置为0
+        user_count_subq = (
+            select(
+                users.c.id,
+                func.coalesce(count_subq.c.cnt, 0).label("cnt")
+            )
+            .outerjoin(count_subq, users.c.id == count_subq.c.following_id)
+            .subquery()
+        )
+
+        # 3. 更新用户表中followers_count与 user_count_subq 查询中不一致的记录
+        stmt = (
+            update(users)
+            .values(followers_count=user_count_subq.c.cnt)
+            .where(
+                users.c.id == user_count_subq.c.id,
+                users.c.status != AccountStatus.DELETED,
+                users.c.followers_count != user_count_subq.c.cnt
+            )
+        )
+        await db.execute(stmt)
+        await db.flush()
+    # 定期校准用户关注数
+    async def recalc_users_followings_count(self, db: AsyncSession) -> None:
+        # 1. 子查询：按用户ID分组查询每个用户的关注数量
+        count_subq = (
+            select(
+                user_follows.c.follower_id,
+                func.count().label("cnt")
+            )
+            .group_by(user_follows.c.follower_id)
+            .subquery()
+        )
+        # 2. 构建一个包含所有用户关注数的查询，没有关注的用户关注数设置为0
+        user_count_subq = (
+            select(
+                users.c.id,
+                func.coalesce(count_subq.c.cnt, 0).label("cnt")
+            )
+            .outerjoin(count_subq, users.c.id == count_subq.c.follower_id)
+            .subquery()
+        )
+        # 3. 更新用户表中followings_count与 user_count_subq 查询中不一致的记录
+        stmt = (
+            update(users)
+            .values(followings_count=user_count_subq.c.cnt)
+            .where(
+                users.c.id == user_count_subq.c.id,
+                users.c.status != AccountStatus.DELETED,
+                users.c.followings_count != user_count_subq.c.cnt
+            )
+        )
+        await db.execute(stmt)
+        await db.flush()
+
+
 
     # 更新用户统计信息
     async def refresh_user_stats(
@@ -244,7 +367,7 @@ class UserRepository:
         return user
 
     # 获取用户信息 + redis 缓存
-    async def get_user_info(self, user_id: int, db: AsyncSession):
+    async def get_user_info(self, db: AsyncSession, user_id: int):
         cache_key = f"user:{user_id}"
         cached = await redis_client.get(cache_key)
         if cached is not None:
@@ -262,3 +385,104 @@ class UserRepository:
     async def user_close_account(self, db: AsyncSession, user_id: int):
         await db.execute(update(User).where(User.id == user_id).values(status=AccountStatus.DELETED, deleted_at=datetime.now(timezone.utc)))
         await db.flush()
+
+    async def delete_user_association_record(self, db: AsyncSession, user_id: int, arq_pool: ArqRedis):
+        # 删除该用户收藏中间表记录，关注/粉丝中间表记录，点赞文章、评论中间表记录
+        # 删除该用户收藏中间表记录，相关文章收藏数 -1
+        bookmarks_list = await db.execute(delete(user_bookmark).where(user_bookmark.c.user_id == user_id).returning(user_bookmark.c.post_id))
+        bookmark_posts_ids = bookmarks_list.scalars().all()
+        if bookmark_posts_ids:
+            await db.execute(update(posts).where(posts.c.id.in_(bookmark_posts_ids)).values(bookmarked_count=posts.c.bookmarked_count - 1))
+        # 删除该用户点赞文章中间表记录，相关文章点赞数 -1
+        posts_like_list = await db.execute(delete(post_like).where(post_like.c.user_id == user_id).returning(post_like.c.post_id))
+        like_posts_ids = posts_like_list.scalars().all()
+        if like_posts_ids:
+            await db.execute(update(posts).where(posts.c.id.in_(like_posts_ids)).values(likes_count=posts.c.likes_count - 1))
+        # 删除该用户点赞评论中间表记录，相关评论点赞数 -1
+        comments_like_list = await db.execute(delete(comment_like).where(comment_like.c.user_id == user_id).returning(comment_like.c.comment_id))
+        like_comments_ids = comments_like_list.scalars().all()
+        if like_comments_ids:
+            await db.execute(update(comments).where(comments.c.id.in_(like_comments_ids)).values(likes_count=comments.c.likes_count - 1))
+
+        await db.flush()
+        # 删除该用户关注/粉丝中间表记录，相关用户粉丝数/关注数 -1：因操作量可能较大，采用 ARQ 异步任务处理
+        await arq_pool.enqueue_job('batch_delete_user_follow_task', user_id, batch_size=1000)
+
+
+    async def batch_delete_user_followings(self, db: AsyncSession, user_id: int, batch_size: int = 1000):
+        # 分批删除用户关注中间表记录，相关用户粉丝数 -1
+        total_deleted = 0
+        while True:
+            try:
+                # 构建子查询，查询该用户关注ID
+                following_subquery = (
+                    select(user_follows.c.following_id)
+                    .where(user_follows.c.follower_id == user_id)
+                    .limit(batch_size)
+                )
+                # 基于子查询批量删除中间表记录，相关用户粉丝数 -1
+                association_stmt = (
+                    delete(user_follows)
+                    .where(
+                        user_follows.c.following_id.in_(following_subquery),
+                        user_follows.c.follower_id == user_id
+                    )
+                )
+                stmt = (
+                    update(users)
+                    .where(users.c.id.in_(following_subquery))
+                    .values(followers_count=users.c.followers_count - 1)
+                )
+                await db.execute(stmt)
+                result = await db.execute(association_stmt)
+                await db.commit()
+                deleted_rows = result.rowcount
+                total_deleted += deleted_rows
+                # 如果本次删除的行数小于 batch_size，则表示已经删除完毕
+                if deleted_rows < batch_size:
+                    break
+                # 每次删除后，短暂停顿，减少数据库压力
+                await asyncio.sleep(0.1)
+            except Exception as e:
+                await db.rollback()
+                print(f"用户注销后分批删除用户关注数据失败: {e}")
+                break
+
+    async def batch_delete_user_followers(self, db: AsyncSession, user_id: int, batch_size: int = 1000):
+        # 分批删除用户粉丝中间表记录，相关用户关注数 -1
+        total_deleted = 0
+        while True:
+            try:
+                # 构建子查询，查询该用户粉丝ID
+                follower_subquery = (
+                    select(user_follows.c.follower_id)
+                    .where(user_follows.c.following_id == user_id)
+                    .limit(batch_size)
+                )
+                # 基于子查询批量删除中间表记录，相关用户关注数 -1
+                association_stmt = (
+                    delete(user_follows)
+                    .where(
+                        user_follows.c.follower_id.in_(follower_subquery),
+                        user_follows.c.following_id == user_id
+                    )
+                )
+                stmt = (
+                    update(User)
+                    .where(User.id.in_(follower_subquery))
+                    .values(followings_count=User.followings_count - 1)
+                )
+                await db.execute(stmt)
+                result = await db.execute(association_stmt)
+                await db.commit()
+                deleted_rows = result.rowcount
+                total_deleted += deleted_rows
+                # 如果本次删除的行数小于 batch_size，则表示已经删除完毕
+                if deleted_rows < batch_size:
+                    break
+                # 每次删除后，短暂停顿，减少数据库压力
+                await asyncio.sleep(0.1)
+            except Exception as e:
+                await db.rollback()
+                print(f"用户注销后分批删除用户粉丝数据失败: {e}")
+                break

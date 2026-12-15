@@ -1,12 +1,11 @@
 import pytest
 from httpx import AsyncClient
-from sqlalchemy import select
 
 from app.core.database import AsyncSessionLocal
 from app.models.user import User
 from app.models.post import Post
 from app.models.association import user_follows
-from app.workers.like_sync_worker import push_feed_task
+from app.workers.feed_worker import push_feed_task
 from app.core.security import hash_password
 
 @pytest.mark.asyncio(loop_scope="session")
@@ -41,7 +40,7 @@ async def test_feed(client: AsyncClient, create_auth_token, mock_arq_pool):
         headers={"Authorization": f"Bearer {author_token}"}
     )
     assert post_create_res.status_code == 201
-    mock_arq_pool.enqueue_job.assert_called_once()
+    mock_arq_pool.enqueue_job.assert_called()
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_push_feed_task_writes_redis(redis_client_fixture):

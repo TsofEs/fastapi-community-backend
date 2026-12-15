@@ -1,8 +1,8 @@
 from pydantic import BaseModel, Field, field_validator, field_serializer, ConfigDict
-from typing import Optional, List, Any
+from typing import Optional, List
 from datetime import datetime
 
-from app.models.post import PostStatus, PostSection, PostLevel
+from app.models.post import PostStatus, PostSection
 from app.models.tag import Tag
 
 # 创建文章数据模型
@@ -29,6 +29,9 @@ class PostResponse(BaseModel):
     author_id: int = Field(..., description="作者ID")
     author: str = Field(..., description="用户名")
     post_status: PostStatus = Field(..., description="发布状态")
+    is_pinned: bool = Field(False, description="是否置顶")
+    is_essence: bool = Field(False, description="是否精华")
+    views_count: int = Field(..., description="浏览数")
     post_section: PostSection = Field(..., description="文章分类")
     tags: List[str] = Field(None, description="文章标签")
     likes_count: int = Field(..., description="点赞数")
@@ -72,6 +75,9 @@ class PostSummary(BaseModel):
     title: str = Field(..., max_length=255, description="文章标题")
     author_name: str = Field(..., description="用户名")
     post_status: PostStatus = Field(..., description="发布状态")
+    is_pinned: bool = Field(False, description="是否置顶")
+    is_essence: bool = Field(False, description="是否精华")
+    views_count: int = Field(..., description="浏览数")
     post_section: PostSection = Field(..., description="文章分类")
     tags: Optional[List[str]] = Field(None, description="文章标签")
     likes_count: int = Field(..., description="点赞数")
@@ -95,4 +101,14 @@ class PostList(BaseModel):
     posts: List[PostSummary] = Field(..., description="文章列表")
     page: int = Field(..., description="当前页码")
     size: int = Field(..., description="每页记录数")
+
+# 热门贴条目：文章摘要 + 热度分
+class HotPostItem(PostSummary):
+    heat_score: float = Field(..., description="热度分")
+
+# 热门贴排行榜响应（游标分页）
+class HotPostList(BaseModel):
+    posts: List[HotPostItem] = Field(..., description="热门贴列表")
+    next_cursor: Optional[str] = Field(None, description="下一页游标，为空表示没有更多")
+    has_more: bool = Field(..., description="是否还有下一页")
 

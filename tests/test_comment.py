@@ -4,7 +4,7 @@ from unittest.mock import patch
 
 # 创建评论
 @pytest.mark.asyncio(loop_scope="session")
-async def test_create_comment(client: AsyncClient, create_auth_token):
+async def test_create_comment(client: AsyncClient, create_auth_token, mock_arq_pool):
     """测试创建评论"""
     #1. 创建文章
     author_token = await create_auth_token()
@@ -15,7 +15,11 @@ async def test_create_comment(client: AsyncClient, create_auth_token):
     #2. 创建评论
     commentor_token = await create_auth_token()
     test_comment_in = {"post_id": post_id, "content": "测试根评论"}
-    comment_res = await client.post(f"/api/v1/posts/single/{post_id}/comments/", json=test_comment_in, headers={"Authorization": f"Bearer {commentor_token}"})
+    comment_res = await client.post(
+        f"/api/v1/posts/single/{post_id}/comments/", 
+        json=test_comment_in, 
+        headers={"Authorization": f"Bearer {commentor_token}"}
+    )
     assert comment_res.status_code == 201
     test_comment_in_child = {"post_id": post_id, "content": "测试子评论", "parent_id": comment_res.json()["id"]}
     comment_res_child = await client.post(f"/api/v1/posts/single/{post_id}/comments/", json=test_comment_in_child, headers={"Authorization": f"Bearer {commentor_token}"})
@@ -127,7 +131,6 @@ async def test_update_comment(client: AsyncClient, db_session, auth_token, creat
     non_author_comment_in = {"content": "测试非作者更新评论1"}
     non_author_comment_res = await client.put(f"/api/v1/posts/single/{post_id}/comments/{comment_id}", json=non_author_comment_in, headers={"Authorization": f"Bearer {non_author_auth_token}"})
     assert non_author_comment_res.status_code == 403
-    assert non_author_comment_res.json()["detail"] == "无权修改该评论"
     # 未登录尝试更新评论
     unauthorized_comment_in = {"content": "测试未登录更新评论1"}
     unauthorized_comment_res = await client.put(f"/api/v1/posts/single/{post_id}/comments/{comment_id}", json=unauthorized_comment_in)

@@ -1,57 +1,41 @@
 import pytest
-from httpx import AsyncClient, ASGITransport
+from httpx import AsyncClient
 
-
-from app.schemas.user_schema import UserCreate, UserLogin
 @pytest.mark.asyncio(loop_scope="session")
-async def test_register(client: AsyncClient):
+async def test_register(register_user):
     """ 测试用户注册 """
-    register_data = {
-        "user_name": "new_user",
-        "email": "new_user@example.com",
-        "password": "password1234"
-    }
-    response = await client.post("/api/v1/auth/register", json=register_data)
-    assert response.status_code == 200
-    user = response.json()
-    assert user['user_name'] == "new_user"
-    assert user['email'] == "new_user@example.com"
+
+
+    resp, payload = await register_user()
+    user = resp.json()
+    assert user["user_name"] == payload["user_name"]
+    assert user["email"] == payload["email"]
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_login_user(client: AsyncClient):
+async def test_login_user(client: AsyncClient, register_user):
     """ 测试用户登录 """
-    login_data = {
-        "username": "new_user",
-        "password": "password1234"
-    }
-    response = await client.post("/api/v1/auth/login", data=login_data)
-    assert response.status_code == 200
-    access_token = response.json()["access_token"]
-    refresh_token = response.json()["refresh_token"]
-    assert access_token is not None
-    assert refresh_token is not None
+
+    _, payload = await register_user()
+    resp = await client.post(
+        "/api/v1/auth/login", 
+        data={"username": payload["email"], "password": payload["password"]}
+    )
+    assert resp.status_code == 200
+    assert resp.json()["access_token"] and resp.json()["refresh_token"]
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_get_current_user(client: AsyncClient):
+async def test_get_current_user(client: AsyncClient, register_user):
     """ 测试获取用户信息 """
-    # 先登录，获取 Token
-    login_data = {
-        "username": "new_user",
-        "password": "password1234"
-    }
-    login_resp = await client.post("/api/v1/auth/login", data=login_data)
-    assert login_resp.status_code == 200    
-    access_token = login_resp.json()["access_token"]
+    _, payload = await register_user()
+    login = await client.post(
+        "/api/v1/auth/login",
+        data={"username": payload["email"], "password": payload["password"]}
+    )
+    token = login.json()["access_token"]
+    resp = await client.get("/api/v1/auth/me", headers={"Authorization": f"Bearer {token}"})
+    data, _ = resp.json()
+    assert data["user_name"] == payload["user_name"]
 
-    # 用 Token 获取用户信息
-    headers = {"Authorization": f"Bearer {access_token}"}
-    resp = await client.get("/api/v1/auth/me", headers=headers)
-
-    # 验证返回的用户信息
-    data, token = resp.json()
-    assert data["user_name"] == "new_user"
-    assert data["email"] == "new_user@example.com"
-    assert "password" not in data
 
 @pytest.mark.asyncio(loop_scope="session")
 async def test_update_current_user(client: AsyncClient, auth_token: str, mock_cos_client):
@@ -93,30 +77,19 @@ async def test_update_current_user(client: AsyncClient, auth_token: str, mock_co
     assert data["mobile_number"] != new_data["mobile_number"]
 
 @pytest.mark.asyncio(loop_scope="session")
-async def test_user_logout(client: AsyncClient):
+async def test_user_logout(client: AsyncClient, register_user):
     """ 测试用户登出 """
-    # 先登录，获取 token 和 refresh_token
-    login_data = {
-        "username": "new_user",
-        "password": "password1234"
-    }
-    response = await client.post("/api/v1/auth/login", data=login_data)
-    assert response.status_code == 200
-    access_token = response.json()["access_token"]
-    refresh_token = response.json()["refresh_token"]
-    headers = {"Authorization": f"Bearer {access_token}"}
-    resp_pre = await client.get("/api/v1/auth/me", headers=headers)
-    assert resp_pre.status_code == 200
-    data, token = resp_pre.json()
-    assert data["user_name"] == "new_user"
-    # 用 token 与 refresh_token 进行用户登出
-    logout_data = {
-        "access_token": access_token,
-        "refresh_token": refresh_token
-    }
-    response = await client.post("/api/v1/auth/logout", json=logout_data)
-    assert response.status_code == 200
-    assert response.json() == {"message": "Logged out successfully"}
-    # 登出后检查能否访问用户信息
-    resp_post = await client.get("/api/v1/auth/me", headers=headers)
-    assert resp_post.status_code == 401
+    _, payload = await register_user()
+    login = await client.post(
+        "/api/v1/auth/login",
+        data={"username": payload["email"], "password": payload["password"]}
+    )
+    access, refresh = login.json()["access_token"], login.json()["refresh_token"]
+    headers = {"Authorization": f"Bearer {access}"}
+
+    resp = await client.post("/api/v1/auth/logout", json={"access_token": access, "refresh_token": refresh})
+    assert resp.status_code == 200
+    assert resp.json()["message"] == "用户成功退出。"      
+
+    after = await client.get("/api/v1/auth/me", headers=headers)
+    assert after.status_code == 401

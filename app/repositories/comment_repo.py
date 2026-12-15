@@ -1,5 +1,5 @@
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, update, delete, and_, or_, union_all, exists
+from sqlalchemy import select, func, update, and_, exists
 from sqlalchemy.orm import selectinload
 from datetime import datetime
 from typing import Optional

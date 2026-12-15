@@ -6,5 +6,4 @@ __pycache__/
 .vscode/
 .envs/
 env/
-app/api/v1/devtest.py
 .pytest_cache/

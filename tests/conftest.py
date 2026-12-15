@@ -1,11 +1,11 @@
-import pytest, pytest_asyncio, uuid, asyncio, os, jwt
+import pytest, pytest_asyncio, uuid, os, jwt
 # 使用独立的测试数据库
 os.environ["POSTGRES_URL"] = "postgresql+asyncpg://test_user:123111@localhost:5432/test_db"
 os.environ["REDIS_URL"] = "redis://localhost:6379/1"
 from unittest.mock import AsyncMock, MagicMock
 from sqlalchemy.ext.asyncio import create_async_engine, AsyncSession
 from sqlalchemy.orm import sessionmaker
-from sqlalchemy import text, event
+from sqlalchemy import text, event, update
 from httpx import AsyncClient, ASGITransport
 from asgi_lifespan import LifespanManager
 from datetime import datetime, timedelta, timezone
@@ -15,6 +15,7 @@ from app.core.database import Base
 from app.core.database import get_db
 from app.api.dependencies import get_cos_client_dep, get_arq_pool
 from app.core.redis_client import redis_client
+from app.models.user import User, UserRole, AccountStatus
 from app.main import app
 
 TEST_DATABASE_URL = "postgresql+asyncpg://test_user:123111@localhost:5432/test_db"
@@ -78,10 +79,6 @@ async def db_session(test_engine):
         await session.rollback()
         await session.close()
         await test_engine.dispose()
-        #async with session.begin():
-            #yield session
-            #await session.rollback() # 测试后回滚
-        #await session.close()
 
     """
     async with test_engine.connect() as conn:
@@ -188,31 +185,95 @@ def post_service():
     from app.repositories.post_repo import PostRepository
     return PostService(post_repo=PostRepository())
 
+@pytest_asyncio.fixture(loop_scope="session")
+async def register_user(client: AsyncClient, mock_arq_pool):
+    """注册工厂：发验证码（ARQ mock）-> 从 Redis 取码 -> 注册"""
+    async def _register(
+        user_name: str | None = None,
+        email: str | None = None,
+        password: str = "123456",
+        code: str | None = None,
+        expect_status: int = 200,
+        send_code: bool = True,
+    ):
+        suffix = uuid.uuid4().hex[:8]
+        user_name = user_name or f"user_{suffix}"
+        email = email or f"{user_name}@example.com"
+        if send_code:
+            send_resp = await client.post("/api/v1/auth/send-code", params={"email": email})
+            assert send_resp.status_code == 200, send_resp.text
+        if code is None:
+            raw = await redis_client.get(f"email_verification_code:{email}")
+            assert raw is not None, "验证码未写入 Redis"
+            code = raw
+        payload = {
+            "user_name": user_name,
+            "email": email,
+            "password": password,
+            "verification_code": code,
+        }
+        resp = await client.post("/api/v1/auth/register", json=payload)
+        assert resp.status_code == expect_status, resp.text
+        return resp, payload
+    return _register
+
 
 # token 获取工具
 @pytest_asyncio.fixture(loop_scope="session")
-async def auth_token(client: AsyncClient):
+async def auth_token(client: AsyncClient, register_user):
     """获取测试用户登录的 token"""
-    user_name = f"test_{uuid.uuid4().hex[:8]}"
-    email = f"{user_name}@example.com"
-    password = "123456"
-    await client.post("/api/v1/auth/register", json={"user_name": user_name, "email": email, "password": password})
-    response = await client.post("/api/v1/auth/login", data={"username": email, "password": password})
-    #assert response.status_code == 200
-    return response.json()["access_token"]
+    #user_name = f"test_{uuid.uuid4().hex[:8]}"
+    #email = f"{user_name}@example.com"
+    #password = "123456"
+    #await client.post("/api/v1/auth/register", json={"user_name": user_name, "email": email, "password": password})
+    #response = await client.post("/api/v1/auth/login", data={"username": email, "password": password})
+    _, payload = await register_user()
+    resp = await client.post(
+        "/api/v1/auth/login",
+        data={"username": payload["email"], "password": payload["password"]},
+    )
+    assert resp.status_code == 200, resp.text
+    return resp.json()["access_token"]
 
 # token 工厂函数
 @pytest_asyncio.fixture(loop_scope="session")
-async def create_auth_token(client: AsyncClient):
+async def create_auth_token(client: AsyncClient, register_user):
     """工厂fixture，用于创建 token"""
     async def _create_auth_token():
-        user_name = f"test_{uuid.uuid4().hex[:8]}"
-        email = f"{user_name}@example.com"
-        password = "123456"
-        await client.post("/api/v1/auth/register", json={"user_name": user_name, "email": email, "password": password})
-        response = await client.post("/api/v1/auth/login", data={"username": email, "password": password})
-        return response.json()["access_token"]
+        #user_name = f"test_{uuid.uuid4().hex[:8]}"
+        #email = f"{user_name}@example.com"
+        #password = "123456"
+        #await client.post("/api/v1/auth/register", json={"user_name": user_name, "email": email, "password": password})
+        #response = await client.post("/api/v1/auth/login", data={"username": email, "password": password})
+        #return response.json()["access_token"]
+        _, payload = await register_user()
+        resp = await client.post(
+            "/api/v1/auth/login",
+            data={"username": payload["email"], "password": payload["password"]},
+        )
+        assert resp.status_code == 200, resp.text
+        return resp.json()["access_token"]
     return _create_auth_token
+
+@pytest_asyncio.fixture(loop_scope="session")
+async def create_user_token(db_session, client: AsyncClient, register_user):
+    """注册用户并改角色/状态，返回 (token, user_id)"""
+    async def _create(role: str = "member", status: str = "active"):
+        resp, payload = await register_user()
+        user_id = resp.json()["id"]
+        await db_session.execute(
+            update(User)
+            .where(User.id == user_id)
+            .values(role=UserRole(role), status=AccountStatus(status))
+        )
+        await db_session.commit()
+        login = await client.post(
+            "/api/v1/auth/login",
+            data={"username": payload["email"], "password": payload["password"]},
+        )
+        assert login.status_code == 200, login.text
+        return login.json()["access_token"], user_id
+    return _create
 
 @pytest.fixture
 def expired_auth_token(test_settings):

@@ -1,8 +1,6 @@
 import json
 from sqlalchemy.ext.asyncio import AsyncSession
-from sqlalchemy import select, func, update, delete, and_, or_, union_all
-from sqlalchemy.orm import selectinload
-from datetime import datetime
+from sqlalchemy import select, func, update, and_
 
 from app.core.redis_client import redis_client
 from app.models.user import User, AccountStatus
@@ -10,9 +8,8 @@ from app.models.comment import Comment, CommentStatus
 from app.models.post import Post, PostStatus
 from app.models.association import post_like, comment_like, user_bookmark, user_follows
 from app.schemas.user_schema import UserInfo
-from app.repositories.post_repo import POST_KEY_PREFIX
+from app.repositories.post_repo import POST_KEY_PREFIX, POST_LIKED_USER_KEY_PREFIX
 
-POST_LIKED_USER_KEY_PREFIX = "post_liked_user:"
 COMMENT_LIKE_KEY_PREFIX = "comment_like_user:"
 
 LIKE_POST_LUA_SCRIPT = """
@@ -52,20 +49,14 @@ class InteractionRepository:
         await redis_client.sadd(cache_key, *user_ids)
         return user_id in user_ids
 
-    # 获取文章点赞数/暂弃用
-    async def get_post_like_count(self, db: AsyncSession, post_id: int) -> int:
-        post_like_count_key = f"{POST_KEY_PREFIX}:{post_id}"
-        # 若该文章点赞数有缓存，直接返回结果
-        cached_like_count = await redis_client.hget(post_like_count_key, "likes_count")
-        if cached_like_count is not None:
-            return int(cached_like_count)
+
 
     # 切换点赞状态
     async def toggle_post_like(self, db: AsyncSession, post_id: int, user_id: int):
         post_liked_user_key = f"{POST_LIKED_USER_KEY_PREFIX}:{post_id}"
         post_key = f"{POST_KEY_PREFIX}:{post_id}"
+
         # 执行 Lua 脚本
-        #likes_count = await redis_client.hget(post_key, "likes_count") /是否删除？
         result = await redis_client.eval(LIKE_POST_LUA_SCRIPT, 2, post_liked_user_key, post_key, user_id)
   
         # 发送消息到 Stream
@@ -80,7 +71,6 @@ class InteractionRepository:
     # 更新文章点赞数据库状态
     async def update_db_post_like(self, db: AsyncSession, post_id: int, user_id: int, action: str):
         stmt = select(post_like).where(and_(post_like.c.post_id == post_id, post_like.c.user_id == user_id))
-        test_post = await db.execute(select(Post).where(Post.id == post_id))
         result = await db.execute(stmt)
         exists = result.first() is not None
         if action == "like":
@@ -92,7 +82,7 @@ class InteractionRepository:
             if not exists:
                 return action == "like"
             await db.execute(post_like.delete().where(and_(post_like.c.post_id == post_id, post_like.c.user_id == user_id)))
-            update_count = await db.execute(update(Post).where(Post.id == post_id).values(likes_count=Post.likes_count - 1).returning(Post.likes_count))
+            await db.execute(update(Post).where(Post.id == post_id).values(likes_count=Post.likes_count - 1).returning(Post.likes_count))
         await db.flush()
 
         return action == "like"
@@ -133,6 +123,10 @@ class InteractionRepository:
         await db.execute(update(User).where(User.id == user_id).values(bookmarks_count=User.bookmarks_count + 1))
         await db.execute(update(Post).where(Post.id == post_id).values(bookmarked_count=Post.bookmarked_count + 1))
         await db.flush()
+        # 更新文章详情缓存中的收藏数字段
+        post_key = f"{POST_KEY_PREFIX}:{post_id}"
+        if await redis_client.exists(post_key):
+            await redis_client.hincrby(post_key, "bookmarked_count", 1)
 
     # 取消收藏文章
     async def cancel_bookmark_post(self, db: AsyncSession, post_id: int, user_id: int):
@@ -144,6 +138,10 @@ class InteractionRepository:
         await db.execute(update(User).where(User.id == user_id).values(bookmarks_count=User.bookmarks_count - 1))
         await db.execute(update(Post).where(Post.id == post_id).values(bookmarked_count=Post.bookmarked_count - 1))
         await db.flush()
+        # 更新文章详情缓存中的收藏数字段
+        post_key = f"{POST_KEY_PREFIX}:{post_id}"
+        if await redis_client.exists(post_key):
+            await redis_client.hincrby(post_key, "bookmarked_count", -1)
 
     # 查询用户是否关注
     async def is_followed(self, db: AsyncSession, follower_id: int, following_id: int) -> bool:
@@ -219,6 +217,7 @@ class InteractionRepository:
                 likes_count=likes_count
             )
         )
+        await db.flush()
 
     # 获取关注列表
     async def get_following_list(self, db: AsyncSession, user_id: int, skip: int = 0, limit: int = 20):
